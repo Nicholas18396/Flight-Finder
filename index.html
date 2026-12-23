@@ -38,7 +38,7 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
     <div style="margin-bottom:12px"><label for="relay">Your Cloudflare relay address</label><input id="relay" type="url" required placeholder="https://flight-relay.yourname.workers.dev"></div>
     <div style="margin-bottom:12px"><label for="token">Relay passcode (the one you set in Cloudflare)</label><input id="token" type="password" required autocomplete="off"></div>
     <div class="grid">
-      <div><label for="origin">Fly from (airport code)</label><input id="origin" placeholder="e.g. JAX" maxlength="3" pattern="[A-Za-z]{3}" required autocapitalize="characters"></div>
+      <div><label for="origin">Fly from (blank = compare nearby)</label><input id="origin" placeholder="e.g. JAX or JAX,MCO" autocapitalize="characters"></div>
       <div><label for="dest">Fly to (blank = anywhere)</label><input id="dest" placeholder="e.g. DEN" maxlength="3" pattern="[A-Za-z]{3}" autocapitalize="characters"></div>
       <div><label for="trip">Trip</label><select id="trip"><option value="round">Round trip</option><option value="oneway">One way</option></select></div>
       <div id="lengthBox"><label for="length">Trip length (days)</label><input id="length" type="number" min="1" step="1" value="7" required></div>
@@ -72,6 +72,8 @@ const stops = n => n ? n + (n > 1 ? ' stops' : ' stop') : 'nonstop';
 let API = '';  // your relay address, taken from the form
 try { $('relay').value = localStorage.getItem('relay') || ''; } catch {}
 let places;
+// Compared when Fly from is blank and there is a destination. Edit to suit (7 at most).
+const NEARBY = 'JAX,MCO,TPA,GNV,SAV,DAB,PIE';
 
 async function airportSpot(code) {
   try {
@@ -122,10 +124,10 @@ async function search(passcode, origin, dest, cur, { departs, length, oneWay }, 
       if (json.error && !/any results/i.test(json.error)) throw new Error(json.error);
       if (dest && !json.flights && json.destinations?.length)
         throw new Error('The search ignored your destination. Your Cloudflare relay needs to pass arrival_id on to SerpApi.');
-      // One route returns a list of flights with the dates at the top level.
+      // With a destination, the search returns a list of flights with the dates at the top level.
       const list = !dest ? json.destinations || [] : (json.flights || []).map(f => ({
         name: f.arrival_airport?.name || dest, destination_airport: { code: f.arrival_airport?.id || dest },
-        flight_price: f.price, airline: f.airline, number_of_stops: f.number_of_stops,
+        from_code: f.departure_airport?.id || '', flight_price: f.price, airline: f.airline, number_of_stops: f.number_of_stops,
         start_date: json.start_date, end_date: json.end_date, link: json.google_flights_link
       }));
       // If the relay drops the dates, the fares come back for other days. Never show those.
@@ -145,21 +147,21 @@ async function search(passcode, origin, dest, cur, { departs, length, oneWay }, 
   const best = {};  // anywhere: cheapest per destination. One destination: every different fare.
   for (const f of all) {
     const code = f.destination_airport?.code || f.name;
-    const key = dest ? [code, f.start_date, f.airline, f.number_of_stops].join('|') : code;
+    const key = dest ? [code, f.from_code, f.start_date, f.airline, f.number_of_stops].join('|') : code;
     if (f.flight_price && (!best[key] || f.flight_price < best[key].flight_price)) best[key] = f;
   }
   const from = dest ? null : await airportSpot(origin);
   const data = Object.entries(best).sort((a, b) => a[1].flight_price - b[1].flight_price).slice(0, dest ? 25 : Infinity).map(([, f]) => ({
-    code: f.destination_airport?.code || f.name, city: f.name, price: f.flight_price, airline: f.airline || '',
+    code: f.destination_airport?.code || f.name, fromCode: f.from_code || '', city: f.name, price: f.flight_price, airline: f.airline || '',
     depart: f.start_date, back: f.end_date, stops: f.number_of_stops,
     at: f.gps_coordinates ? [f.gps_coordinates.longitude, f.gps_coordinates.latitude] : null, from,
-    link: f.link || 'https://www.google.com/travel/flights?q=' + encodeURIComponent('Flights from ' + origin + ' to ' + (f.destination_airport?.code || f.name) + ' on ' + f.start_date + (f.end_date ? ' returning ' + f.end_date : ' one way'))
+    link: f.link || 'https://www.google.com/travel/flights?q=' + encodeURIComponent('Flights from ' + (f.from_code || origin) + ' to ' + (f.destination_airport?.code || f.name) + ' on ' + f.start_date + (f.end_date ? ' returning ' + f.end_date : ' one way'))
   }));
   return { data, failed: failed.length, error: failed[0]?.error };
 }
 
 function fareRow(f, cur) {
-  const row = el('div', '', 'row'), info = el('b', f.city + ' (' + f.code + ')');
+  const row = el('div', '', 'row'), info = el('b', (f.fromCode ? f.fromCode + ' → ' : '') + f.city + ' (' + f.code + ')');
   let text = [f.depart && day(f.depart), f.stops != null && stops(f.stops)].filter(Boolean).join(', ');
   if (f.back) text += '. Back ' + day(f.back);
   info.append(el('div', text + '. ' + f.airline, 'mute'));
@@ -237,6 +239,12 @@ function refresh() {
   $('plan').textContent = p.error || 'This will use ' + p.departs.length + (p.departs.length === 1 ? ' search' : ' searches') +
     ', checking ' + p.departs.length + ' of ' + p.possible + ' possible departure dates.';
 }
+// Picking dates sets the trip length to the longest that fits. You can then lower it.
+function fillLength() {
+  const from = $('from').value, to = $('to').value;
+  if ($('when').value === 'dates' && from && to && to > from) $('length').value = daysBetween(from, to);
+}
+for (const id of ['when', 'from', 'to']) $(id).addEventListener('change', fillLength);
 $('form').addEventListener('input', refresh);
 $('form').addEventListener('change', refresh);
 refresh();
@@ -246,6 +254,12 @@ $('form').addEventListener('submit', async e => {
   const out = $('out'), cur = $('cur').value;
   const dest = $('dest').value.trim().toUpperCase();
   const p = plan(), button = e.target.querySelector('button');
+  const codes = $('origin').value.toUpperCase().split(/[\s,]+/).filter(Boolean);
+  if (!p.error) {
+    if (!codes.length && !dest) p.error = 'Enter where you are flying from, or a destination to compare nearby airports.';
+    else if (codes.some(c => !/^[A-Z]{3}$/.test(c)) || codes.length > 7) p.error = 'Fly from takes up to 7 three-letter airport codes, separated by commas.';
+    else if (codes.length > 1 && !dest) p.error = 'Add a destination to compare several airports.';
+  }
   show(false); $('tabs').hidden = true; $('mapCard').hidden = true;
   if (p.error) { out.textContent = p.error; return; }
   out.textContent = 'Searching…';
@@ -253,7 +267,7 @@ $('form').addEventListener('submit', async e => {
   try {
     API = $('relay').value.trim().replace(/\/+$/, '');
     try { localStorage.setItem('relay', API); } catch {}
-    const origin = $('origin').value.trim().toUpperCase();
+    const origin = codes.join(',') || NEARBY;
     const { data, failed, error } = await search($('token').value, origin, dest, cur, p,
       n => { out.textContent = 'Searching… ' + n + ' of ' + p.departs.length + ' dates done'; });
     if (!data.length) { out.textContent = 'No fares found.' + (error ? ' ' + error : ' Try another airport.'); return; }
