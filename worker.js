@@ -7,6 +7,17 @@
 const ALLOWED = ['departure_id', 'arrival_id', 'arrival_area_id', 'currency', 'type',
   'outbound_date', 'return_date', 'month', 'travel_duration'];
 
+// One search route each, with the SerpApi engine it uses and the settings it passes on.
+const SEARCHES = {
+  '/explore': { engine: 'google_travel_explore', allowed: ALLOWED },
+  // Deals: fares compared with the usual price for the route.
+  '/deals': { engine: 'google_flights_deals', allowed: ['departure_id', 'currency', 'type',
+    'outbound_date', 'return_date', 'travel_duration', 'trip_length'] },
+  // Price level (low, typical or high) for one exact trip.
+  '/price': { engine: 'google_flights', allowed: ['departure_id', 'arrival_id', 'currency', 'type',
+    'outbound_date', 'return_date'] }
+};
+
 const AIRPORTS = 'https://api.travelpayouts.com/data/en/airports.json';
 
 const HEADERS = {
@@ -33,14 +44,15 @@ export default {
         return new Response(res.body, { headers: HEADERS });
       }
 
-      if (url.pathname === '/explore') {
+      const search = SEARCHES[url.pathname];
+      if (search) {
         if (!env.SERPAPI_KEY || !env.PASSCODE)
           return reply({ error: 'The relay is missing the SERPAPI_KEY or PASSCODE secret.' }, 500);
         if (url.searchParams.get('passcode') !== env.PASSCODE)
           return reply({ error: 'Wrong relay passcode.' }, 401);
 
-        const q = new URLSearchParams({ engine: 'google_travel_explore', hl: 'en', gl: 'us' });
-        for (const name of ALLOWED) {
+        const q = new URLSearchParams({ engine: search.engine, hl: 'en', gl: 'us' });
+        for (const name of search.allowed) {
           const value = url.searchParams.get(name);
           if (value) q.set(name, value);
         }

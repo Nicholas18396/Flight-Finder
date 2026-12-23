@@ -53,8 +53,8 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
       <div><label for="cur">Currency</label><select id="cur"><option>USD</option><option>EUR</option><option>GBP</option><option>CAD</option><option>AUD</option></select></div>
     </div>
     <div class="mute" id="plan" style="margin-top:12px" aria-live="polite"></div>
-    <button class="btn">Find cheapest flights</button> <button type="button" class="btn alt" id="dealsBtn">Find deals below average</button>
-    <div class="mute" style="margin-top:8px">Deals uses 1 search. It uses your airport, dates and trip length, and shows only the destinations Google lists.</div>
+    <button class="btn">Find cheapest flights</button> <button type="button" class="btn alt" id="dealsBtn">Find best deals</button>
+    <div class="mute" style="margin-top:8px">Best deals ranks fares by how far they are below Google’s typical price for the route. It uses 1 search, with your airport, dates and trip length, and shows only the destinations Google lists.</div>
   </form>
   <div class="tabs" id="tabs" hidden><button type="button" id="listBtn" aria-pressed="true">List</button><button type="button" id="mapBtn" aria-pressed="false">Map</button></div>
   <div class="card" id="out" hidden aria-live="polite"></div>
@@ -64,7 +64,7 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
     <div id="pick"></div>
     <div id="tip" hidden></div>
   </div>
-  <p class="mute" style="margin-top:24px;text-align:center">Prices come from Google Travel Explore through SerpApi and can change. Comparing airports uses one SerpApi search per airport, and flexible dates use one for each date combination. Check the fare before you plan around it.</p>
+  <p class="mute" style="margin-top:24px;text-align:center">Prices come from Google Travel Explore and Google Flights through SerpApi and can change. Comparing airports uses one SerpApi search per airport, and flexible dates use one for each date combination. Check the fare before you plan around it.</p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
@@ -290,7 +290,7 @@ function fareRow(f, cur) {
   let text = [f.depart && day(f.depart), f.stops != null && stops(f.stops)].filter(Boolean).join(', ');
   if (f.back) text += '. Back ' + day(f.back) + (f.depart ? ' (' + daysBetween(f.depart, f.back) + ' days)' : '');
   info.append(el('div', text + '. ' + f.airline, 'mute'));
-  if (f.average) info.append(el('div', (f.discount > 0 ? f.discount + '% below' : 'Not below') + ' the average of ' + money(f.average, cur), 'mute'));
+  if (f.average) info.append(el('div', (f.discount > 0 ? f.discount + '% below' : 'Not below') + ' the typical price of ' + money(f.average, cur), 'mute'));
   row.append(info, el('span', money(f.price, cur), 'price'));
   if (f.link) { const a = el('a', 'Check fare'); a.href = f.link; a.target = '_blank'; a.rel = 'noopener noreferrer'; row.append(a); }
   if (f.deal && f.fromCode && f.depart) row.append(priceButton(f, cur));
@@ -511,12 +511,12 @@ function dealDates(p) {
 
 function showDeals(all, cur) {
   const out = $('out'), label = el('label', 'Show'), pick = document.createElement('select'), list = el('div', '');
-  pick.append(new Option('Below average, biggest discount first', 'discount'), new Option('All deals, lowest price first', 'price'));
+  pick.append(new Option('Best deals: biggest discount first', 'discount'), new Option('All deals, lowest price first', 'price'));
   const fill = () => {
     const data = pick.value === 'price' ? [...all].sort((a, b) => a.price - b.price)
       : all.filter(f => f.discount > 0).sort((a, b) => b.discount - a.discount);
     list.replaceChildren(...data.map(f => fareRow(f, cur)));
-    if (!data.length) list.textContent = 'None of these are listed below average. Choose "All deals" to see them.';
+    if (!data.length) list.textContent = 'None of these are listed below the typical price. Choose "All deals" to see them.';
   };
   pick.addEventListener('change', fill);
   out.replaceChildren(label, pick, list);
