@@ -40,13 +40,14 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
     <div class="grid">
       <div><label for="origin">Fly from (blank = compare nearby)</label><input id="origin" placeholder="e.g. JAX or JAX,MCO" autocapitalize="characters"></div>
       <div><label for="dest">Fly to (blank = anywhere)</label><input id="dest" placeholder="e.g. DEN" maxlength="3" pattern="[A-Za-z]{3}" autocapitalize="characters"></div>
+      <div><label for="country">Destination country</label><input id="country" list="countries" placeholder="Type or pick" autocomplete="off"><datalist id="countries"></datalist></div>
+      <div><label for="airport">Airport in that country</label><select id="airport" disabled><option value="">Choose a country first</option></select></div>
       <div><label for="trip">Trip</label><select id="trip"><option value="round">Round trip</option><option value="oneway">One way</option></select></div>
       <div id="lengthBox"><label for="length">Trip length (days)</label><input id="length" type="number" min="1" step="1" value="7" required></div>
       <div><label for="when">When</label><select id="when"><option value="months">In the next few months</option><option value="dates">Between two dates</option></select></div>
       <div id="monthsBox"><label for="months">Next how many months?</label><input id="months" type="number" min="1" max="6" value="6" required></div>
       <div id="fromBox" hidden><label for="from">Earliest departure</label><input id="from" type="date" disabled required></div>
       <div id="toBox" hidden><label for="to">Latest return</label><input id="to" type="date" disabled required></div>
-      <div><label for="max">Searches to use (max)</label><input id="max" type="number" min="1" max="40" value="8" required></div>
       <div><label for="cur">Currency</label><select id="cur"><option>USD</option><option>EUR</option><option>GBP</option><option>CAD</option><option>AUD</option></select></div>
     </div>
     <div class="mute" id="plan" style="margin-top:12px" aria-live="polite"></div>
@@ -95,19 +96,18 @@ const monthsAhead = n => {
 // Works out which departure dates to search from the form.
 function plan() {
   const oneWay = $('trip').value === 'oneway', byDates = $('when').value === 'dates';
-  const length = oneWay ? 0 : Number($('length').value), max = Number($('max').value);
+  const length = oneWay ? 0 : Number($('length').value);
   const tomorrow = addDays(iso(new Date()), 1), limit = monthsAhead(6);
   const start = byDates ? $('from').value : tomorrow;
   const end = byDates ? $('to').value : monthsAhead(Number($('months').value));
   if (!oneWay && !(Number.isInteger(length) && length >= 1)) return { error: 'Enter a trip length of 1 day or more.' };
-  if (!Number.isInteger(max) || max < 1 || max > 40) return { error: 'Searches to use must be from 1 to 40.' };
   if (!start || !end) return { error: byDates ? 'Pick both dates.' : 'Enter the number of months.' };
   if (start < tomorrow || end > limit) return { error: 'Dates must be between ' + day(tomorrow) + ' and ' + day(limit) + ', the furthest Google Travel Explore goes.' };
   const room = daysBetween(start, end) - length;  // days between the first and last possible departure
   if (room < 0) return { error: oneWay ? 'The end date is before the start date.' : 'A ' + length + '-day trip does not fit between those dates.' };
-  const possible = room + 1, count = Math.min(max, possible);
-  // Spread the searches evenly, including the first and last possible departure.
-  const departs = Array.from({length: count}, (_, i) => addDays(start, count === 1 ? Math.floor(room / 2) : Math.round(i * room / (count - 1))));
+  const possible = room + 1;
+  // Always one search. If several departure dates fit, check the middle one.
+  const departs = [addDays(start, Math.floor(room / 2))];
   return { departs, possible, length, oneWay };
 }
 
@@ -236,8 +236,8 @@ function refresh() {
   $('from').min = $('to').min = addDays(iso(new Date()), 1);
   $('from').max = $('to').max = monthsAhead(6);
   const p = plan();
-  $('plan').textContent = p.error || 'This will use ' + p.departs.length + (p.departs.length === 1 ? ' search' : ' searches') +
-    ', checking ' + p.departs.length + ' of ' + p.possible + ' possible departure dates.';
+  $('plan').textContent = p.error || 'This will use 1 search, leaving ' + day(p.departs[0]) +
+    (p.possible > 1 ? ' (1 of ' + p.possible + ' possible departure dates).' : '.');
 }
 // Picking dates sets the trip length to the longest that fits. You can then lower it.
 function fillLength() {
@@ -248,6 +248,42 @@ for (const id of ['when', 'from', 'to']) $(id).addEventListener('change', fillLe
 $('form').addEventListener('input', refresh);
 $('form').addEventListener('change', refresh);
 refresh();
+
+// Country and airport picker. The airport list comes from your relay.
+let byCountry;  // Map of country name to its airports
+async function loadCountries() {
+  const relay = $('relay').value.trim().replace(/\/+$/, '');
+  if (byCountry || !relay) return;
+  try {
+    const list = await (await fetch(relay + '/airports')).json();
+    const names = new Intl.DisplayNames(['en'], {type: 'region'});
+    const map = new Map();
+    for (const a of list) {
+      if (!a.country_code || a.flightable === false || (a.iata_type && a.iata_type !== 'airport')) continue;
+      const country = names.of(a.country_code);
+      if (!map.has(country)) map.set(country, []);
+      map.get(country).push({ code: a.code, name: a.name || a.code });
+    }
+    if (!map.size) return;
+    byCountry = map;
+    $('countries').replaceChildren(...[...map.keys()].sort().map(c => new Option(c, c)));
+    showAirports();
+  } catch { $('airport').options[0].textContent = 'Could not load airports'; }
+}
+function showAirports() {
+  if (!byCountry) return;
+  const typed = $('country').value.trim().toLowerCase();
+  const country = [...byCountry.keys()].find(c => c.toLowerCase() === typed);
+  const list = country ? byCountry.get(country).slice().sort((a, b) => a.name.localeCompare(b.name)) : [];
+  const first = new Option(country ? 'Pick an airport (' + list.length + ')' : 'Choose a country first', '');
+  $('airport').replaceChildren(first, ...list.map(a => new Option(a.name + ' (' + a.code + ')', a.code)));
+  $('airport').disabled = !country;
+}
+$('country').addEventListener('focus', loadCountries);
+$('country').addEventListener('input', showAirports);
+$('relay').addEventListener('change', loadCountries);
+$('airport').addEventListener('change', () => { if ($('airport').value) $('dest').value = $('airport').value; });
+loadCountries();
 
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
