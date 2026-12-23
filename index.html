@@ -33,17 +33,22 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
 <body>
 <div class="wrap">
   <h1>✈️ Anywhere Flight Finder</h1>
-  <div class="mute">The lowest fare Google Travel Explore suggests for each destination in the months you pick.</div>
+  <div class="mute">The lowest fare Google Travel Explore suggests for each destination, across the dates you pick.</div>
   <form class="card" id="form">
     <div style="margin-bottom:12px"><label for="relay">Your Cloudflare relay address</label><input id="relay" type="url" required placeholder="https://flight-relay.yourname.workers.dev"></div>
     <div style="margin-bottom:12px"><label for="token">Relay passcode (the one you set in Cloudflare)</label><input id="token" type="password" required autocomplete="off"></div>
     <div class="grid">
       <div><label for="origin">Fly from (airport code)</label><input id="origin" placeholder="e.g. JAX" maxlength="3" pattern="[A-Za-z]{3}" required autocapitalize="characters"></div>
-      <div><label for="months">Next how many months?</label><input id="months" type="number" min="1" max="6" value="6"></div>
-      <div><label for="trip">Trip</label><select id="trip"><option value="oneway">One way</option><option value="round">Round trip</option></select></div>
-      <div><label for="length">Round trip length</label><select id="length"><option value="1">Weekend</option><option value="2" selected>1 week</option><option value="3">2 weeks</option></select></div>
+      <div><label for="trip">Trip</label><select id="trip"><option value="round">Round trip</option><option value="oneway">One way</option></select></div>
+      <div id="lengthBox"><label for="length">Trip length (days)</label><input id="length" type="number" min="1" step="1" value="7" required></div>
+      <div><label for="when">When</label><select id="when"><option value="months">In the next few months</option><option value="dates">Between two dates</option></select></div>
+      <div id="monthsBox"><label for="months">Next how many months?</label><input id="months" type="number" min="1" max="6" value="6" required></div>
+      <div id="fromBox" hidden><label for="from">Earliest departure</label><input id="from" type="date" disabled required></div>
+      <div id="toBox" hidden><label for="to">Latest return</label><input id="to" type="date" disabled required></div>
+      <div><label for="max">Searches to use (max)</label><input id="max" type="number" min="1" max="40" value="8" required></div>
       <div><label for="cur">Currency</label><select id="cur"><option>USD</option><option>EUR</option><option>GBP</option><option>CAD</option><option>AUD</option></select></div>
     </div>
+    <div class="mute" id="plan" style="margin-top:12px" aria-live="polite"></div>
     <button class="btn">Find cheapest flights</button>
   </form>
   <div class="tabs" id="tabs" hidden><button type="button" id="listBtn" aria-pressed="true">List</button><button type="button" id="mapBtn" aria-pressed="false">Map</button></div>
@@ -54,7 +59,7 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
     <div id="pick"></div>
     <div id="tip" hidden></div>
   </div>
-  <p class="mute" style="margin-top:24px;text-align:center">Prices come from Google Travel Explore through SerpApi and can change. Each month searched uses one SerpApi search. Check the fare before you plan around it.</p>
+  <p class="mute" style="margin-top:24px;text-align:center">Prices come from Google Travel Explore through SerpApi and can change. Each departure date checked uses one SerpApi search. Check the fare before you plan around it.</p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
@@ -75,24 +80,59 @@ async function airportSpot(code) {
   } catch { return null; }
 }
 
-async function search(passcode, origin, months, cur, oneWay, length) {
-  const now = new Date();
-  const results = await Promise.all(Array.from({length: months}, async (_, i) => {
-    const q = new URLSearchParams({passcode, departure_id: origin, currency: cur,
-      month: (now.getMonth() + i) % 12 + 1, type: oneWay ? 2 : 1});
-    if (!oneWay) q.set('travel_duration', length);
+// Dates are handled as YYYY-MM-DD strings, at noon so clock changes cannot shift a day.
+const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const addDays = (s, n) => { const d = new Date(s + 'T12:00'); d.setDate(d.getDate() + n); return iso(d); };
+const daysBetween = (a, b) => Math.round((new Date(b + 'T12:00') - new Date(a + 'T12:00')) / 864e5);
+const monthsAhead = n => {
+  const t = new Date(), last = new Date(t.getFullYear(), t.getMonth() + n + 1, 0).getDate();
+  return iso(new Date(t.getFullYear(), t.getMonth() + n, Math.min(t.getDate(), last), 12));
+};
+
+// Works out which departure dates to search from the form.
+function plan() {
+  const oneWay = $('trip').value === 'oneway', byDates = $('when').value === 'dates';
+  const length = oneWay ? 0 : Number($('length').value), max = Number($('max').value);
+  const tomorrow = addDays(iso(new Date()), 1), limit = monthsAhead(6);
+  const start = byDates ? $('from').value : tomorrow;
+  const end = byDates ? $('to').value : monthsAhead(Number($('months').value));
+  if (!oneWay && !(Number.isInteger(length) && length >= 1)) return { error: 'Enter a trip length of 1 day or more.' };
+  if (!Number.isInteger(max) || max < 1 || max > 40) return { error: 'Searches to use must be from 1 to 40.' };
+  if (!start || !end) return { error: byDates ? 'Pick both dates.' : 'Enter the number of months.' };
+  if (start < tomorrow || end > limit) return { error: 'Dates must be between ' + day(tomorrow) + ' and ' + day(limit) + ', the furthest Google Travel Explore goes.' };
+  const room = daysBetween(start, end) - length;  // days between the first and last possible departure
+  if (room < 0) return { error: oneWay ? 'The end date is before the start date.' : 'A ' + length + '-day trip does not fit between those dates.' };
+  const possible = room + 1, count = Math.min(max, possible);
+  // Spread the searches evenly, including the first and last possible departure.
+  const departs = Array.from({length: count}, (_, i) => addDays(start, count === 1 ? Math.floor(room / 2) : Math.round(i * room / (count - 1))));
+  return { departs, possible, length, oneWay };
+}
+
+async function search(passcode, origin, cur, { departs, length, oneWay }, progress) {
+  let done = 0;
+  const one = async depart => {
+    const back = oneWay ? '' : addDays(depart, length);
+    const q = new URLSearchParams({passcode, departure_id: origin, currency: cur, outbound_date: depart, type: oneWay ? 2 : 1});
+    if (back) q.set('return_date', back);
     try {
       const res = await fetch(API + '/explore?' + q);
       const json = await res.json();
       if (json.error && !/any results/i.test(json.error)) throw new Error(json.error);
-      return { list: json.destinations || [] };
+      const list = json.destinations || [];
+      // If the relay drops the dates, the fares come back for other days. Never show those.
+      if (list.some(f => (f.start_date && f.start_date !== depart) || (back && f.end_date && f.end_date !== back)))
+        throw new Error('The fares came back for different dates. Your Cloudflare relay needs to pass outbound_date and return_date on to SerpApi.');
+      return { list: list.map(f => ({ ...f, start_date: depart, end_date: back })) };
     } catch (err) {
       return { list: [], error: err instanceof TypeError ? 'Could not reach your relay. Check the address and your connection.' : err.message };
-    }
-  }));
+    } finally { progress(++done); }
+  };
+  const results = [];
+  for (let i = 0; i < departs.length; i += 4)  // 4 at a time
+    results.push(...await Promise.all(departs.slice(i, i + 4).map(one)));
   const failed = results.filter(r => r.error);
-  if (failed.length === months) throw new Error(failed[0].error);
-  const best = {};  // cheapest fare per destination across the months that loaded
+  if (failed.length === departs.length) throw new Error(failed[0].error);
+  const best = {};  // cheapest fare per destination across the dates that loaded
   for (const f of results.flatMap(r => r.list)) {
     const key = f.destination_airport?.code || f.name;
     if (f.flight_price && (!best[key] || f.flight_price < best[key].flight_price)) best[key] = f;
@@ -100,9 +140,9 @@ async function search(passcode, origin, months, cur, oneWay, length) {
   const from = await airportSpot(origin);
   const data = Object.entries(best).sort((a, b) => a[1].flight_price - b[1].flight_price).map(([code, f]) => ({
     code, city: f.name, price: f.flight_price, airline: f.airline || '',
-    depart: f.start_date || '', back: oneWay ? '' : f.end_date || '', stops: f.number_of_stops,
+    depart: f.start_date, back: f.end_date, stops: f.number_of_stops,
     at: f.gps_coordinates ? [f.gps_coordinates.longitude, f.gps_coordinates.latitude] : null, from,
-    link: f.link || 'https://www.google.com/travel/flights?q=' + encodeURIComponent('Flights from ' + origin + ' to ' + code + ' on ' + f.start_date)
+    link: f.link || 'https://www.google.com/travel/flights?q=' + encodeURIComponent('Flights from ' + origin + ' to ' + code + ' on ' + f.start_date + (f.end_date ? ' returning ' + f.end_date : ' one way'))
   }));
   return { data, failed: failed.length, error: failed[0]?.error };
 }
@@ -175,24 +215,44 @@ function show(map) {
 $('listBtn').addEventListener('click', () => show(false));
 $('mapBtn').addEventListener('click', () => show(true));
 
+function refresh() {
+  const oneWay = $('trip').value === 'oneway', byDates = $('when').value === 'dates';
+  const toggle = (name, on) => { $(name + 'Box').hidden = !on; $(name).disabled = !on; };
+  toggle('length', !oneWay); toggle('months', !byDates); toggle('from', byDates); toggle('to', byDates);
+  $('to').previousElementSibling.textContent = oneWay ? 'Latest departure' : 'Latest return';
+  $('from').min = $('to').min = addDays(iso(new Date()), 1);
+  $('from').max = $('to').max = monthsAhead(6);
+  const p = plan();
+  $('plan').textContent = p.error || 'This will use ' + p.departs.length + (p.departs.length === 1 ? ' search' : ' searches') +
+    ', checking ' + p.departs.length + ' of ' + p.possible + ' possible departure dates.';
+}
+$('form').addEventListener('input', refresh);
+$('form').addEventListener('change', refresh);
+refresh();
+
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
   const out = $('out'), cur = $('cur').value;
-  show(false); $('tabs').hidden = true; out.textContent = 'Searching…';
+  const p = plan(), button = e.target.querySelector('button');
+  show(false); $('tabs').hidden = true; $('mapCard').hidden = true;
+  if (p.error) { out.textContent = p.error; return; }
+  out.textContent = 'Searching…';
+  button.disabled = true;
   try {
     API = $('relay').value.trim().replace(/\/+$/, '');
     try { localStorage.setItem('relay', API); } catch {}
     const origin = $('origin').value.trim().toUpperCase();
-    const months = Math.min(12, Math.max(1, +$('months').value || 1));
-    const { data, failed, error } = await search($('token').value, origin, Math.min(6, months), cur, $('trip').value === 'oneway', $('length').value);
+    const { data, failed, error } = await search($('token').value, origin, cur, p,
+      n => { out.textContent = 'Searching… ' + n + ' of ' + p.departs.length + ' dates done'; });
     if (!data.length) { out.textContent = 'No fares found.' + (error ? ' ' + error : ' Try another airport.'); return; }
     out.replaceChildren(...data.map(f => fareRow(f, cur)));
-    if (failed) out.prepend(el('div', failed + ' month(s) did not load, so these results are incomplete: ' + error, 'mute'));
+    if (failed) out.prepend(el('div', failed + ' date(s) did not load, so these results are incomplete: ' + error, 'mute'));
     $('tabs').hidden = false;
     found = { data, cur };
     drawn = false;
     if ($('mapBtn').getAttribute('aria-pressed') === 'true') show(true);
   } catch (err) { out.textContent = err.message; }
+  finally { button.disabled = false; }
 });
 </script>
 </body>
