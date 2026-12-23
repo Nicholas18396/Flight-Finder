@@ -61,7 +61,7 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
     <div id="pick"></div>
     <div id="tip" hidden></div>
   </div>
-  <p class="mute" style="margin-top:24px;text-align:center">Prices come from Google Travel Explore through SerpApi and can change. Comparing nearby airports uses one SerpApi search per airport. Check the fare before you plan around it.</p>
+  <p class="mute" style="margin-top:24px;text-align:center">Prices come from Google Travel Explore through SerpApi and can change. Comparing airports uses one SerpApi search per airport. Check the fare before you plan around it.</p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
@@ -75,6 +75,9 @@ try { $('relay').value = localStorage.getItem('relay') || ''; } catch {}
 let places;
 // Compared when Fly from is blank and there is a destination. Edit to suit (7 at most).
 const NEARBY = 'JAX,MCO,TPA,GNV,SAV,DAB,PIE';
+// Each checked on its own when there is a destination airport but no origin. One search apiece.
+const MAJOR = ('ATL,AUS,BNA,BOS,BWI,CLT,DCA,DEN,DFW,DTW,EWR,FLL,IAD,IAH,JAX,JFK,LAS,LAX,LGA,MCO,' +
+  'MDW,MIA,MSP,ORD,PHL,PHX,SAN,SEA,SFO,SLC,TPA').split(',');
 
 async function airportSpot(code) {
   try {
@@ -105,28 +108,35 @@ function plan() {
   return { oneWay, when, depart, back };
 }
 
-// Searches each nearby airport on its own, then keeps the cheapest fare per destination.
-async function searchEach(passcode, origins, area, cur, p) {
+// Searches each airport on its own, five at a time. With a destination airport it keeps
+// the cheapest fare from each origin; otherwise the cheapest fare to each destination.
+async function searchEach(passcode, origins, dest, area, cur, p) {
   const best = {}, failed = [];
-  let ignored = false, firstError;
-  for (const origin of origins) {
-    $('out').textContent = 'Searching from ' + origin + '…';
-    try {
-      const r = await search(passcode, origin, '', area, cur, p);
-      ignored ||= r.ignored;
-      for (const f of r.data) {
-        f.fromCode ||= origin;
-        if (!best[f.code] || f.price < best[f.code].price) best[f.code] = f;
+  let ignored = false, firstError, done = 0;
+  for (let i = 0; i < origins.length; i += 5) {
+    $('out').textContent = 'Searching… ' + done + ' of ' + origins.length + ' airports done.';
+    await Promise.all(origins.slice(i, i + 5).map(async origin => {
+      try {
+        const r = await search(passcode, origin, dest, area, cur, p);
+        ignored ||= r.ignored;
+        if (!r.data.length) failed.push(origin);
+        for (const f of r.data) {
+          f.fromCode ||= origin;
+          const key = dest ? origin : f.code;
+          if (!best[key] || f.price < best[key].price) best[key] = f;
+        }
+      } catch (err) {
+        // These would fail for every airport, so stop instead of using more searches.
+        if (/passcode|reach your relay|secret|run out|api.?key/i.test(err.message)) throw err;
+        firstError ||= err;
+        failed.push(origin);
       }
-    } catch (err) {
-      // A wrong passcode or unreachable relay would fail for every airport.
-      if (/passcode|reach your relay|secret/i.test(err.message)) throw err;
-      firstError ||= err;
-      failed.push(origin);
-    }
+      done++;
+    }));
   }
-  if (failed.length === origins.length) throw firstError;
-  return { data: Object.values(best).sort((a, b) => a.price - b.price), ignored, failed };
+  const data = Object.values(best).sort((a, b) => a.price - b.price);
+  if (!data.length && firstError) throw firstError;
+  return { data, ignored, failed };
 }
 
 // Makes exactly one search. With flexible dates, Google picks the dates for each fare.
@@ -261,8 +271,8 @@ function refresh() {
   toggle('from', when === 'dates'); toggle('to', when === 'dates' && !oneWay);
   $('from').min = $('to').min = addDays(iso(new Date()), 1);
   $('from').max = $('to').max = monthsAhead(6);
-  const origins = $('origin').value.split(',').length;
-  const count = origins > 1 && !$('dest').value ? origins : 1;
+  const to = $('dest').value, none = !$('origin').value && $('fromCountry').value === 'US';
+  const count = !none ? 1 : to ? MAJOR.filter(c => c !== to).length : NEARBY.split(',').length;
   $('plan').textContent = plan().error || 'This will use ' + count + (count > 1 ? ' searches.' : ' search.');
 }
 for (let i = 0, t = new Date(); i < 6; i++) {
@@ -300,8 +310,7 @@ async function loadCountries() {
 const airportOptions = code => (byCountry?.get(code) || []).map(a => new Option(a.name + ' (' + a.code + ')', a.code));
 function showFrom() {
   const c = $('fromCountry').value;
-  const nearby = c === 'US' ? [new Option('Compare nearby (' + NEARBY + ')', NEARBY)] : [];
-  $('origin').replaceChildren(...nearby, ...airportOptions(c));
+  $('origin').replaceChildren(new Option(c === 'US' ? 'None (find the cheapest)' : 'None', ''), ...airportOptions(c));
 }
 function showTo() {
   const c = $('toCountry').value;
@@ -327,9 +336,12 @@ $('form').addEventListener('submit', async e => {
   const out = $('out'), cur = $('cur').value;
   const dest = $('dest').value, country = dest ? '' : $('toCountry').value;
   const p = plan(), button = e.target.querySelector('button');
-  const origin = $('origin').value;
+  let origin = $('origin').value;
+  // With no origin chosen, compare the nearby airports to find the cheapest place to start.
+  const findOrigin = !origin && !!(dest || country);
+  if (findOrigin && $('fromCountry').value === 'US') origin = dest ? MAJOR.filter(c => c !== dest).join(',') : NEARBY;
   if (!p.error) {
-    if (!origin) p.error = 'Pick the airport you are flying from.';
+    if (!origin) p.error = findOrigin ? 'Pick the airport you are flying from. Finding the cheapest one only works for the United States.' : 'Pick a starting airport, a destination, or both.';
   }
   show(false); $('tabs').hidden = true; $('mapCard').hidden = true;
   if (p.error) { out.textContent = p.error; return; }
@@ -343,8 +355,12 @@ $('form').addEventListener('submit', async e => {
       const codes = new Set(byCountry.get(country).map(a => a.code));
       area = { codes, kgmid: await countryId(country) };
     }
-    const { data, ignored, failed = [] } = !dest && origin.includes(',')
-      ? await searchEach($('token').value, origin.split(','), area, cur, p)
+    const each = origin.includes(',') && (!dest || findOrigin);
+    if (each && dest && !confirm('This will use ' + origin.split(',').length + ' SerpApi searches. Continue?')) {
+      out.textContent = 'Search cancelled.'; return;
+    }
+    const { data, ignored, failed = [] } = each
+      ? await searchEach($('token').value, origin.split(','), dest, area, cur, p)
       : await search($('token').value, origin, dest, area, cur, p);
     const relayNote = !area ? '' : !area.kgmid ? 'Could not look up this country, so some airports may be missing.'
       : ignored ? 'Your Cloudflare relay needs to pass arrival_area_id on to SerpApi. Until then, airports in this country can be missing.' : '';
@@ -352,6 +368,10 @@ $('form').addEventListener('submit', async e => {
     if (!data.length) { out.textContent = 'No fares found. ' + (relayNote || 'Try other dates or another airport.') + ' ' + failNote; return; }
     out.replaceChildren(...data.map(f => fareRow(f, cur)));
     if (area) out.prepend(el('h2', 'Cheapest airport in ' + regions.of(country) + ': ' + data[0].city + ' (' + data[0].code + ')'));
+    if (findOrigin) {
+      const top = data.reduce((a, b) => b.price < a.price ? b : a);
+      if (top.fromCode) out.prepend(el('h2', 'Cheapest start: ' + top.fromCode + ', ' + money(top.price, cur) + ' to ' + top.city));
+    }
     if (relayNote) out.prepend(el('div', relayNote, 'mute'));
     if (failNote) out.prepend(el('div', failNote, 'mute'));
     $('tabs').hidden = !!dest;  // the map is only useful for many destinations
