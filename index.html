@@ -29,6 +29,7 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
   <h1>✈️ Anywhere Flight Finder</h1>
   <div class="mute">The cheapest recently found fare to each destination, across all the months you pick.</div>
   <form class="card" id="form">
+    <div style="margin-bottom:12px"><label for="token">Travelpayouts API token</label><input id="token" type="password" required autocomplete="off"></div>
     <div class="grid">
       <div><label for="origin">Fly from (airport code)</label><input id="origin" placeholder="e.g. JAX" maxlength="3" pattern="[A-Za-z]{3}" required autocapitalize="characters"></div>
       <div><label for="months">Next how many months?</label><input id="months" type="number" min="1" max="12" value="6"></div>
@@ -45,15 +46,57 @@ const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
 const day = s => new Date(s + 'T12:00').toLocaleDateString('en-US', {month: 'short', day: 'numeric', year: 'numeric'});
 const stops = n => n ? n + (n > 1 ? ' stops' : ' stop') : 'nonstop';
+const API = 'https://api.travelpayouts.com';
+let names;
+
+async function cityNames() {
+  if (!names) {
+    try {
+      const res = await fetch(API + '/data/en/cities.json');
+      names = Object.fromEntries((await res.json()).map(c => [c.code, c.name]));
+    } catch { return {}; }
+  }
+  return names;
+}
+
+async function search(token, origin, months, cur, oneWay) {
+  const now = new Date(), pad = n => String(n).padStart(2, '0');
+  const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+  const batches = await Promise.all(Array.from({length: months}, async (_, i) => {
+    const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
+    const q = new URLSearchParams({origin, departure_at: d.getFullYear() + '-' + pad(d.getMonth() + 1),
+      currency: cur.toLowerCase(), market: 'us', one_way: oneWay, unique: true, sorting: 'price', limit: 1000, token});
+    let res;
+    try { res = await fetch(API + '/aviasales/v3/prices_for_dates?' + q); }
+    catch { throw new Error('The browser could not get a reply from the price service. It may be blocking requests from web pages, or your connection dropped.'); }
+    if (res.status === 401 || res.status === 403) throw new Error('The token was rejected. Check it and try again.');
+    if (!res.ok) throw new Error('Price service error ' + res.status + '.');
+    const json = await res.json();
+    if (!json.success) throw new Error(json.error || 'The price service returned an error.');
+    return json.data || [];
+  }));
+  const best = {};  // cheapest fare per destination across every month
+  for (const f of batches.flat()) {
+    if ((f.departure_at || '').slice(0, 10) < today) continue;
+    if (!best[f.destination] || f.price < best[f.destination].price) best[f.destination] = f;
+  }
+  const city = await cityNames();
+  return Object.values(best).sort((a, b) => a.price - b.price).map(f => ({
+    code: f.destination, city: city[f.destination] || f.destination, price: f.price, airline: f.airline || '',
+    depart: f.departure_at.slice(0, 10), back: (f.return_at || '').slice(0, 10),
+    stops: f.transfers || 0, back_stops: f.return_transfers || 0,
+    link: f.link ? 'https://www.aviasales.com' + f.link : ''
+  }));
+}
+
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
   const out = $('out'), cur = $('cur').value;
   out.hidden = false; out.textContent = 'Searching…';
   try {
-    if (location.protocol === 'file:') throw new Error('Run "python flights.py" and use the page it opens.');
-    const q = new URLSearchParams({origin: $('origin').value, months: $('months').value, trip: $('trip').value, cur});
-    const res = await fetch('/api?' + q), data = await res.json();
-    if (!res.ok) throw new Error(data.error);
+    const origin = $('origin').value.trim().toUpperCase();
+    const months = Math.min(12, Math.max(1, +$('months').value || 1));
+    const data = await search($('token').value.trim(), origin, months, cur, $('trip').value === 'oneway');
     if (!data.length) { out.textContent = 'No recent fares found. Try more months or a bigger airport nearby.'; return; }
     out.replaceChildren(...data.map(f => {
       const row = el('div', '', 'row'), info = el('b', f.city + ' (' + f.code + ')');
