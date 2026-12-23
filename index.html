@@ -5,177 +5,66 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Anywhere Flight Finder</title>
 <style>
-:root{--bg:#f6f7f9;--card:#fff;--text:#14181f;--mute:#667085;--line:#e3e6eb;--accent:#2563eb;--good:#16a34a;color-scheme:light dark}
-@media (prefers-color-scheme:dark){:root{--bg:#0f1318;--card:#181e26;--text:#eef1f5;--mute:#8d98a8;--line:#2a323d;--accent:#6b9cff;--good:#4ade80}}
+:root{--bg:#f6f7f9;--card:#fff;--text:#14181f;--mute:#667085;--line:#e3e6eb;--accent:#2563eb;color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1318;--card:#181e26;--text:#eef1f5;--mute:#8d98a8;--line:#2a323d;--accent:#6b9cff}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
-.wrap{max-width:1000px;margin:0 auto;padding:20px 16px 40px}
+.wrap{max-width:820px;margin:0 auto;padding:20px 16px 40px}
 h1{font-size:26px;margin:0 0 4px}
 .mute{color:var(--mute);font-size:14px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-top:16px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
 label{display:block;font-size:13px;color:var(--mute);margin-bottom:4px}
-input,select,button{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 11px;width:100%}
-button{cursor:pointer;width:auto}
-button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
-button:disabled{opacity:.5;cursor:default}
-.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px}
-.row label{margin:0;display:flex;gap:6px;align-items:center}
-.row input[type=checkbox]{width:auto}
-details{margin-top:12px}summary{cursor:pointer;color:var(--accent);font-size:14px}
-.bar{height:8px;background:var(--line);border-radius:6px;overflow:hidden;margin-top:12px}
-.bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
-.err{color:#dc2626;font-size:14px;margin-top:10px;white-space:pre-wrap}
-.scroll{overflow-x:auto}
-table{border-collapse:collapse;width:100%;font-size:15px}
-th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
-th{font-size:13px;color:var(--mute);cursor:pointer;user-select:none}
-td.num,th.num{text-align:right}
-.price{font-weight:700;color:var(--good)}
-a{color:var(--accent)}
+input,select{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 11px;width:100%}
+.btn{display:inline-block;font-weight:600;text-decoration:none;color:#fff;background:var(--accent);border-radius:8px;padding:9px 14px}
+.btn.alt{background:var(--bg);color:var(--text);border:1px solid var(--line)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border:0}.row b{flex:1;min-width:130px}
+h2{font-size:17px;margin:0 0 6px}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>✈️ Anywhere Flight Finder</h1>
-  <div class="mute">Pick where you're leaving from and how many months ahead to look. It lists the cheapest fare it can find to every destination, runs entirely in your browser, and has no server of its own.</div>
+  <div class="mute">Free, no account and no API token. Enter your airport and how many months ahead to look, and this opens each travel site's own "explore anywhere" search, which lists the cheapest destinations first.</div>
 
   <div class="card">
     <div class="grid">
-      <div><label for="origin">Fly from (airport/city code)</label><input id="origin" placeholder="e.g. JAX" maxlength="3" autocapitalize="characters"></div>
+      <div><label for="origin">Fly from (airport code)</label><input id="origin" placeholder="e.g. JAX" maxlength="3" autocapitalize="characters"></div>
       <div><label for="months">Next how many months?</label><input id="months" type="number" min="1" max="12" value="6"></div>
-      <div><label for="trip">Trip type</label><select id="trip"><option value="true">One way</option><option value="false">Round trip</option></select></div>
       <div><label for="cur">Currency</label><select id="cur"><option>USD</option><option>EUR</option><option>GBP</option><option>CAD</option><option>AUD</option></select></div>
     </div>
-    <div class="row">
-      <label><input type="checkbox" id="direct"> Non-stop only</label>
-    </div>
-    <details open>
-      <summary>Travelpayouts API token (free)</summary>
-      <div class="grid" style="margin-top:10px">
-        <div><label for="token">API token</label><input id="token" type="password" autocomplete="off" placeholder="paste your token"></div>
-        <div><label for="proxy">CORS proxy prefix (optional)</label><input id="proxy" placeholder="only if the browser blocks requests"></div>
-      </div>
-      <div class="row"><label><input type="checkbox" id="remember"> Remember the token in this browser</label></div>
-      <div class="mute" style="margin-top:6px">Get a free token by signing up at <a href="https://www.travelpayouts.com/developers/api" target="_blank" rel="noopener noreferrer">travelpayouts.com</a> (Data API). Prices come from Aviasales' cache of recent searches, so they're good for finding ideas, not for booking.</div>
-    </details>
-    <div class="row">
-      <button class="primary" id="go">Find flights</button>
-      <button id="stop" hidden>Cancel</button>
-      <span class="mute" id="prog"></span>
-    </div>
-    <div class="bar" id="barWrap" hidden><i id="bar"></i></div>
-    <div class="err" id="err"></div>
   </div>
 
-  <div class="card" id="results" hidden>
-    <div class="grid">
-      <div><label for="q">Search destinations</label><input id="q" placeholder="city, country or code"></div>
-      <div><label for="maxp">Max price</label><input id="maxp" type="number" min="0" placeholder="no limit"></div>
-      <div><label for="sort">Sort by</label><select id="sort"><option value="price">Price</option><option value="date">Departure date</option><option value="name">Destination</option></select></div>
-      <div style="align-self:end"><button id="csv">Download CSV</button></div>
-    </div>
-    <div class="mute" id="count" style="margin:12px 0 6px"></div>
-    <div class="scroll"><table><thead><tr><th>Destination</th><th>Country</th><th class="num">Price</th><th>Departs</th><th>Returns</th><th>Stops</th><th>Airline</th><th></th></tr></thead><tbody id="tbody"></tbody></table></div>
+  <div class="card" id="out" hidden>
+    <h2>Search anywhere, any month</h2>
+    <div class="mute" style="margin-bottom:8px">These open the "everywhere" search. Pick "Cheapest month" or a date range there to cover all <span id="nm"></span> months at once.</div>
+    <a class="btn" id="sky" target="_blank" rel="noopener noreferrer">Skyscanner Everywhere</a>
+    <a class="btn alt" id="kay" target="_blank" rel="noopener noreferrer">Kayak Explore</a>
+    <h2 style="margin-top:20px">Google Flights Explore, month by month</h2>
+    <div id="months-list"></div>
   </div>
 
-  <p class="mute" style="margin-top:24px;text-align:center">Fares are cached from recent searches and can be out of date. Always confirm the price on the booking site.</p>
+  <p class="mute" style="margin-top:24px;text-align:center">This page doesn't read or store any prices; the booking sites show them live. Some links may land on the site's start page, in which case type your airport there.</p>
 </div>
-
 <script>
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const API = 'https://api.travelpayouts.com';
-let all = [], cities = {}, countries = {}, cancel = false, running = false, namesLoaded = null;
-
-try{ const t = localStorage.getItem('aff_token'); if(t){ $('token').value = t; $('remember').checked = true; } }catch(e){}
-
-function loadNames(){
-  if(!namesLoaded) namesLoaded = (async () => {
-    try{
-      const [c, k] = await Promise.all([fetch(API + '/data/en/cities.json').then(r => r.json()), fetch(API + '/data/en/countries.json').then(r => r.json())]);
-      c.forEach(x => cities[x.code] = {name: x.name, cc: x.country_code});
-      k.forEach(x => countries[x.code] = x.name);
-    }catch(e){}   // names are a nicety; codes still work without them
-  })();
-  return namesLoaded;
-}
-
-async function go(){
-  if(running) return;
-  const token = $('token').value.trim(), origin = $('origin').value.trim().toUpperCase(), n = Math.min(12, Math.max(1, +$('months').value || 1));
-  const proxy = $('proxy').value.trim(), cur = $('cur').value;
-  $('err').textContent = '';
-  if(!/^[A-Z]{3}$/.test(origin)) return $('err').textContent = 'Enter a 3-letter airport or city code, like JAX or NYC.';
-  if(!token) return $('err').textContent = 'Paste your free Travelpayouts API token first.';
-  try{ $('remember').checked ? localStorage.setItem('aff_token', token) : localStorage.removeItem('aff_token'); }catch(e){}
-  running = true; cancel = false; all = [];
-  $('go').disabled = true; $('stop').hidden = false; $('barWrap').hidden = false; $('bar').style.width = '0%'; $('results').hidden = true;
-  const best = new Map(), errors = [];
-  await loadNames();
-  for(let i = 0; i < n && !cancel; i++){
+function build(){
+  const o = $('origin').value.trim().toUpperCase(), n = Math.min(12, Math.max(1, +$('months').value || 1)), cur = $('cur').value;
+  $('out').hidden = !/^[A-Z]{3}$/.test(o); if($('out').hidden) return;
+  $('nm').textContent = n;
+  $('sky').href = 'https://www.skyscanner.com/transport/flights/' + o.toLowerCase() + '/anywhere/';
+  $('kay').href = 'https://www.kayak.com/explore/' + o + '-anywhere';
+  let h = '';
+  for(let i = 0; i < n; i++){
     const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + i);
-    const ym = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0');
-    $('prog').textContent = 'Searching ' + ym + ' (' + (i + 1) + ' of ' + n + ')…';
-    const p = new URLSearchParams({origin, departure_at: ym, unique: 'true', sorting: 'price', limit: '1000', page: '1', cy: cur, one_way: $('trip').value, direct: $('direct').checked, token});
-    let url = API + '/aviasales/v3/prices_for_dates?' + p;
-    if(proxy) url = proxy + encodeURIComponent(url);
-    try{
-      const r = await fetch(url);
-      if(r.status === 401 || r.status === 403) throw new Error('The API rejected your token (HTTP ' + r.status + ').');
-      if(!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json();
-      if(j.success === false) throw new Error(j.error || 'The API returned an error.');
-      (j.data || []).forEach(f => {
-        if(!f.destination || typeof f.price !== 'number') return;
-        const old = best.get(f.destination);
-        if(!old || f.price < old.price) best.set(f.destination, f);
-      });
-    }catch(e){
-      const msg = e instanceof TypeError ? 'The browser blocked the request (most likely CORS) or you are offline. Try adding a CORS proxy prefix in the token section.' : e.message;
-      errors.push(ym + ': ' + msg);
-      if(e instanceof TypeError || /token/.test(e.message)) break;   // no point retrying the remaining months
-    }
-    $('bar').style.width = (100 * (i + 1) / n) + '%';
-    all = [...best.values()].map(f => ({...f, cur})); if(all.length) draw();
-    await new Promise(r => setTimeout(r, 250));
+    const label = d.toLocaleDateString('en-US', {month: 'long', year: 'numeric'});
+    const q = encodeURIComponent('Flights from ' + o + ' to anywhere in ' + label);
+    h += '<div class="row"><b>' + label + '</b><a class="btn alt" target="_blank" rel="noopener noreferrer" href="https://www.google.com/travel/explore?q=' + q + '&curr=' + cur + '">Open in Google Flights</a></div>';
   }
-  running = false; $('go').disabled = false; $('stop').hidden = true;
-  $('prog').textContent = all.length ? 'Found fares to ' + all.length.toLocaleString() + ' destinations.' : 'No fares found.';
-  if(errors.length) $('err').textContent = errors.slice(0, 3).join('\n');
-  else if(!all.length) $('err').textContent = 'The API had no cached fares for those settings. Try more months, a bigger airport, or turn off non-stop only.';
+  $('months-list').innerHTML = h;
 }
-
-const fmtDate = s => s ? new Date(s).toLocaleDateString([], {month: 'short', day: 'numeric', year: 'numeric'}) : '';
-function view(f){
-  const c = cities[f.destination] || {};
-  return {code: f.destination, city: c.name || f.destination, country: countries[c.cc] || c.cc || '', price: f.price, dep: f.departure_at, ret: f.return_at,
-          stops: f.transfers ?? '', airline: f.airline || '', cur: f.cur, link: f.link ? 'https://www.aviasales.com' + f.link : ''};
-}
-function filtered(){
-  const q = $('q').value.trim().toLowerCase(), mx = +$('maxp').value, s = $('sort').value;
-  const list = all.map(view).filter(v => (!mx || v.price <= mx) && (!q || (v.city + ' ' + v.country + ' ' + v.code).toLowerCase().includes(q)));
-  list.sort((a, b) => s === 'date' ? new Date(a.dep) - new Date(b.dep) : s === 'name' ? a.city.localeCompare(b.city) : a.price - b.price);
-  return list;
-}
-function draw(){
-  $('results').hidden = false;
-  const list = filtered(), money = (v, cur) => new Intl.NumberFormat(undefined, {style: 'currency', currency: cur, maximumFractionDigits: 0}).format(v);
-  $('count').textContent = list.length.toLocaleString() + ' destinations' + (running ? ' so far — still searching' : '');
-  $('tbody').innerHTML = list.map(v => '<tr><td><b>' + esc(v.city) + '</b> <span class="mute">' + esc(v.code) + '</span></td><td>' + esc(v.country) + '</td><td class="num price">' + money(v.price, v.cur) +
-    '</td><td>' + esc(fmtDate(v.dep)) + '</td><td>' + esc(fmtDate(v.ret)) + '</td><td>' + (v.stops === 0 ? 'Non-stop' : esc(v.stops)) + '</td><td>' + esc(v.airline) + '</td><td>' +
-    (v.link ? '<a href="' + esc(v.link) + '" target="_blank" rel="noopener noreferrer">View</a>' : '') + '</td></tr>').join('');
-}
-function csv(){
-  const q = x => '"' + String(x ?? '').replace(/"/g, '""') + '"';
-  const lines = ['Destination,Code,Country,Price,Currency,Departs,Returns,Stops,Airline,Link'].concat(filtered().map(v =>
-    [v.city, v.code, v.country, v.price, v.cur, v.dep, v.ret, v.stops, v.airline, v.link].map(q).join(',')));
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([lines.join('\n')], {type: 'text/csv'})); a.download = 'flights.csv'; a.click();
-}
-$('go').onclick = go; $('stop').onclick = () => { cancel = true; };
-$('csv').onclick = csv;
-['q', 'maxp', 'sort'].forEach(id => $(id).addEventListener('input', draw));
-$('origin').addEventListener('keydown', e => { if(e.key === 'Enter') go(); });
+['origin', 'months', 'cur'].forEach(id => $(id).addEventListener('input', build));
 </script>
 </body>
 </html>
