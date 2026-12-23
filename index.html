@@ -22,6 +22,11 @@ input,select{font:inherit;color:var(--text);background:var(--bg);border:1px soli
 .row:last-child{border:0}.row b{flex:1;min-width:130px}
 h2{font-size:17px;margin:0 0 6px}
 a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:pointer;margin-top:14px}.price{font-size:20px;font-weight:700;min-width:80px;text-align:right}
+.tabs{display:flex;gap:8px;margin-top:16px}.tabs button{font:inherit;cursor:pointer;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 18px}.tabs button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+[hidden]{display:none!important}
+#map{display:block;width:100%;height:auto;touch-action:none;cursor:grab;margin:8px 0}
+#map .land{fill:var(--line);stroke:var(--card);stroke-width:.5}#map .route{fill:none;stroke:var(--accent);opacity:.25}
+#map circle{stroke:var(--card);cursor:pointer}#map .picked{stroke:var(--text)}
 </style>
 </head>
 <body>
@@ -29,6 +34,7 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
   <h1>✈️ Anywhere Flight Finder</h1>
   <div class="mute">The cheapest recently found fare to each destination, across all the months you pick.</div>
   <form class="card" id="form">
+    <div style="margin-bottom:12px"><label for="relay">Your Cloudflare relay address</label><input id="relay" type="url" required placeholder="https://flight-relay.yourname.workers.dev"></div>
     <div style="margin-bottom:12px"><label for="token">Travelpayouts API token</label><input id="token" type="password" required autocomplete="off"></div>
     <div class="grid">
       <div><label for="origin">Fly from (airport code)</label><input id="origin" placeholder="e.g. JAX" maxlength="3" pattern="[A-Za-z]{3}" required autocapitalize="characters"></div>
@@ -38,25 +44,34 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
     </div>
     <button class="btn">Find cheapest flights</button>
   </form>
+  <div class="tabs" id="tabs" hidden><button type="button" id="listBtn" aria-pressed="true">List</button><button type="button" id="mapBtn" aria-pressed="false">Map</button></div>
   <div class="card" id="out" hidden aria-live="polite"></div>
+  <div class="card" id="mapCard" hidden>
+    <div class="mute" id="mapNote"></div>
+    <svg id="map" viewBox="0 0 780 420" role="img" aria-label="World map of destinations. The List view has the same flights."></svg>
+    <div id="pick"></div>
+  </div>
   <p class="mute" style="margin-top:24px;text-align:center">Prices come from recent Aviasales searches and can change. Check the fare before you plan around it.</p>
 </div>
+<script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
 const day = s => new Date(s + 'T12:00').toLocaleDateString('en-US', {month: 'short', day: 'numeric', year: 'numeric'});
 const stops = n => n ? n + (n > 1 ? ' stops' : ' stop') : 'nonstop';
-const API = 'https://api.travelpayouts.com';
-let names;
+let API = '';  // your relay address, taken from the form
+try { $('relay').value = localStorage.getItem('relay') || ''; } catch {}
+let places;
 
-async function cityNames() {
-  if (!names) {
+async function cityData() {
+  if (!places) {
     try {
       const res = await fetch(API + '/data/en/cities.json');
-      names = Object.fromEntries((await res.json()).map(c => [c.code, c.name]));
+      places = Object.fromEntries((await res.json()).map(c => [c.code, c]));
     } catch { return {}; }
   }
-  return names;
+  return places;
 }
 
 async function search(token, origin, months, cur, oneWay) {
@@ -68,7 +83,7 @@ async function search(token, origin, months, cur, oneWay) {
       currency: cur.toLowerCase(), market: 'us', one_way: oneWay, unique: true, sorting: 'price', limit: 1000, token});
     let res;
     try { res = await fetch(API + '/aviasales/v3/prices_for_dates?' + q); }
-    catch { throw new Error('The browser could not get a reply from the price service. It may be blocking requests from web pages, or your connection dropped.'); }
+    catch { throw new Error('The browser could not get a reply from the price service. Check the relay address and your connection.'); }
     if (res.status === 401 || res.status === 403) throw new Error('The token was rejected. Check it and try again.');
     if (!res.ok) throw new Error('Price service error ' + res.status + '.');
     const json = await res.json();
@@ -80,33 +95,94 @@ async function search(token, origin, months, cur, oneWay) {
     if ((f.departure_at || '').slice(0, 10) < today) continue;
     if (!best[f.destination] || f.price < best[f.destination].price) best[f.destination] = f;
   }
-  const city = await cityNames();
+  const city = await cityData();
+  const spot = code => { const c = city[code]?.coordinates; return c ? [c.lon, c.lat] : null; };
   return Object.values(best).sort((a, b) => a.price - b.price).map(f => ({
-    code: f.destination, city: city[f.destination] || f.destination, price: f.price, airline: f.airline || '',
+    code: f.destination, city: city[f.destination]?.name || f.destination,
+    at: spot(f.destination), from: spot(f.origin), price: f.price, airline: f.airline || '',
     depart: f.departure_at.slice(0, 10), back: (f.return_at || '').slice(0, 10),
     stops: f.transfers || 0, back_stops: f.return_transfers || 0,
     link: f.link ? 'https://www.aviasales.com' + f.link : ''
   }));
 }
 
+function fareRow(f, cur) {
+  const row = el('div', '', 'row'), info = el('b', f.city + ' (' + f.code + ')');
+  let text = day(f.depart) + ', ' + stops(f.stops);
+  if (f.back) text += '. Back ' + day(f.back) + ', ' + stops(f.back_stops);
+  info.append(el('div', text + '. ' + f.airline, 'mute'));
+  row.append(info, el('span', money(f.price, cur), 'price'));
+  if (f.link) { const a = el('a', 'Check fare'); a.href = f.link; a.target = '_blank'; a.rel = 'noopener noreferrer'; row.append(a); }
+  return row;
+}
+const money = (n, cur) => new Intl.NumberFormat('en-US', {style: 'currency', currency: cur}).format(n);
+
+let found, drawn, world;
+async function drawMap() {
+  const note = $('mapNote');
+  $('pick').replaceChildren();
+  d3.select('#map').selectAll('*').remove();
+  note.textContent = 'Loading map…';
+  try {
+    world ||= await d3.json('https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json');
+    const { data, cur } = found;
+    const svg = d3.select('#map');
+    svg.selectAll('*').remove();
+    const projection = d3.geoNaturalEarth1().fitSize([780, 420], {type: 'Sphere'});
+    const path = d3.geoPath(projection), g = svg.append('g');
+    g.selectAll('.land').data(topojson.feature(world, world.objects.countries).features).join('path').attr('class', 'land').attr('d', path);
+    const shown = data.filter(f => f.at);
+    const home = shown.find(f => f.from)?.from;
+    if (home) g.selectAll('.route').data(shown).join('path').attr('class', 'route')
+      .attr('d', f => path({type: 'LineString', coordinates: [home, f.at]}));
+    // Cheapest third green, middle amber, priciest red (data is already sorted by price).
+    const color = i => i < shown.length / 3 ? '#16a34a' : i < shown.length * 2 / 3 ? '#f59e0b' : '#dc2626';
+    const dots = g.selectAll('circle').data(shown).join('circle')
+      .attr('cx', f => projection(f.at)[0]).attr('cy', f => projection(f.at)[1]).attr('fill', (f, i) => color(i))
+      .on('click', (e, f) => { dots.classed('picked', d => d === f); $('pick').replaceChildren(fareRow(f, cur)); });
+    dots.append('title').text(f => f.city + ': ' + money(f.price, cur));
+    if (home) g.append('text').text('★').attr('text-anchor', 'middle').attr('fill', 'currentColor')
+      .attr('x', projection(home)[0]).attr('y', projection(home)[1]).attr('dy', '.35em').attr('class', 'home').style('pointer-events', 'none');
+    // Keep dots, lines and the star the same size on screen while zooming.
+    const size = k => {
+      dots.attr('r', 4 / k).attr('stroke-width', 1.2 / k);
+      g.selectAll('.route').attr('stroke-width', .8 / k);
+      g.select('.home').style('font-size', 18 / k + 'px');
+    };
+    size(1);
+    const zoom = d3.zoom().scaleExtent([1, 20]).translateExtent([[0, 0], [780, 420]])
+      .on('zoom', e => { g.attr('transform', e.transform); size(e.transform.k); });
+    svg.call(zoom).call(zoom.transform, d3.zoomIdentity);
+    const missing = data.length - shown.length;
+    note.textContent = '★ is your start. Green is cheapest, red is priciest. Tap a dot for details; scroll or pinch to zoom.' +
+      (missing ? ' ' + missing + ' without a known location appear only in the list.' : '');
+    drawn = true;
+  } catch { note.textContent = 'The map could not load. Check your connection and tap Map again.'; }
+}
+function show(map) {
+  $('out').hidden = map; $('mapCard').hidden = !map;
+  $('listBtn').setAttribute('aria-pressed', !map); $('mapBtn').setAttribute('aria-pressed', map);
+  if (map && !drawn) drawMap();
+}
+$('listBtn').addEventListener('click', () => show(false));
+$('mapBtn').addEventListener('click', () => show(true));
+
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
   const out = $('out'), cur = $('cur').value;
-  out.hidden = false; out.textContent = 'Searching…';
+  show(false); $('tabs').hidden = true; out.textContent = 'Searching…';
   try {
+    API = $('relay').value.trim().replace(/\/+$/, '');
+    try { localStorage.setItem('relay', API); } catch {}
     const origin = $('origin').value.trim().toUpperCase();
     const months = Math.min(12, Math.max(1, +$('months').value || 1));
     const data = await search($('token').value.trim(), origin, months, cur, $('trip').value === 'oneway');
     if (!data.length) { out.textContent = 'No recent fares found. Try more months or a bigger airport nearby.'; return; }
-    out.replaceChildren(...data.map(f => {
-      const row = el('div', '', 'row'), info = el('b', f.city + ' (' + f.code + ')');
-      let text = day(f.depart) + ', ' + stops(f.stops);
-      if (f.back) text += '. Back ' + day(f.back) + ', ' + stops(f.back_stops);
-      info.append(el('div', text + '. ' + f.airline, 'mute'));
-      row.append(info, el('span', new Intl.NumberFormat('en-US', {style: 'currency', currency: cur}).format(f.price), 'price'));
-      if (f.link) { const a = el('a', 'Check fare'); a.href = f.link; a.target = '_blank'; a.rel = 'noopener noreferrer'; row.append(a); }
-      return row;
-    }));
+    out.replaceChildren(...data.map(f => fareRow(f, cur)));
+    $('tabs').hidden = false;
+    found = { data, cur };
+    drawn = false;
+    if ($('mapBtn').getAttribute('aria-pressed') === 'true') show(true);
   } catch (err) { out.textContent = err.message; }
 });
 </script>
