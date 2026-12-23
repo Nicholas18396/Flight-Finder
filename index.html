@@ -33,7 +33,7 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
 <body>
 <div class="wrap">
   <h1>✈️ Anywhere Flight Finder</h1>
-  <div class="mute">The lowest fare Google Travel Explore suggests for each destination, from one search.</div>
+  <div class="mute">The lowest fare Google Travel Explore suggests for each destination.</div>
   <form class="card" id="form">
     <div style="margin-bottom:12px"><label for="relay">Your Cloudflare relay address</label><input id="relay" type="url" required placeholder="https://flight-relay.yourname.workers.dev"></div>
     <div style="margin-bottom:12px"><label for="token">Relay passcode (the one you set in Cloudflare)</label><input id="token" type="password" required autocomplete="off"></div>
@@ -61,7 +61,7 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
     <div id="pick"></div>
     <div id="tip" hidden></div>
   </div>
-  <p class="mute" style="margin-top:24px;text-align:center">Prices come from Google Travel Explore through SerpApi and can change. Each search on this page uses one SerpApi search. Check the fare before you plan around it.</p>
+  <p class="mute" style="margin-top:24px;text-align:center">Prices come from Google Travel Explore through SerpApi and can change. Comparing nearby airports uses one SerpApi search per airport. Check the fare before you plan around it.</p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
@@ -103,6 +103,30 @@ function plan() {
   if (depart < tomorrow || (back || depart) > limit) return { error: 'Dates must be between ' + day(tomorrow) + ' and ' + day(limit) + '.' };
   if (back && back <= depart) return { error: 'The return date must be after the departure date.' };
   return { oneWay, when, depart, back };
+}
+
+// Searches each nearby airport on its own, then keeps the cheapest fare per destination.
+async function searchEach(passcode, origins, area, cur, p) {
+  const best = {}, failed = [];
+  let ignored = false, firstError;
+  for (const origin of origins) {
+    $('out').textContent = 'Searching from ' + origin + '…';
+    try {
+      const r = await search(passcode, origin, '', area, cur, p);
+      ignored ||= r.ignored;
+      for (const f of r.data) {
+        f.fromCode ||= origin;
+        if (!best[f.code] || f.price < best[f.code].price) best[f.code] = f;
+      }
+    } catch (err) {
+      // A wrong passcode or unreachable relay would fail for every airport.
+      if (/passcode|reach your relay|secret/i.test(err.message)) throw err;
+      firstError ||= err;
+      failed.push(origin);
+    }
+  }
+  if (failed.length === origins.length) throw firstError;
+  return { data: Object.values(best).sort((a, b) => a.price - b.price), ignored, failed };
 }
 
 // Makes exactly one search. With flexible dates, Google picks the dates for each fare.
@@ -190,7 +214,7 @@ async function drawMap() {
     const shown = data.filter(f => f.at);
     const home = shown.find(f => f.from)?.from;
     if (home) g.selectAll('.route').data(shown).join('path').attr('class', 'route')
-      .attr('d', f => path({type: 'LineString', coordinates: [home, f.at]}));
+      .attr('d', f => path({type: 'LineString', coordinates: [f.from || home, f.at]}));
     // Cheapest third green, middle amber, priciest red (data is already sorted by price).
     const color = i => i < shown.length / 3 ? '#16a34a' : i < shown.length * 2 / 3 ? '#f59e0b' : '#dc2626';
     const dots = g.selectAll('circle').data(shown).join('circle')
@@ -237,7 +261,9 @@ function refresh() {
   toggle('from', when === 'dates'); toggle('to', when === 'dates' && !oneWay);
   $('from').min = $('to').min = addDays(iso(new Date()), 1);
   $('from').max = $('to').max = monthsAhead(6);
-  $('plan').textContent = plan().error || 'This will use 1 search.';
+  const origins = $('origin').value.split(',').length;
+  const count = origins > 1 && !$('dest').value ? origins : 1;
+  $('plan').textContent = plan().error || 'This will use ' + count + (count > 1 ? ' searches.' : ' search.');
 }
 for (let i = 0, t = new Date(); i < 6; i++) {
   const d = new Date(t.getFullYear(), t.getMonth() + i, 1);
@@ -304,7 +330,6 @@ $('form').addEventListener('submit', async e => {
   const origin = $('origin').value;
   if (!p.error) {
     if (!origin) p.error = 'Pick the airport you are flying from.';
-    else if (origin.includes(',') && !dest && !country) p.error = 'To compare nearby airports, pick a destination country. For Anywhere, pick one airport.';
   }
   show(false); $('tabs').hidden = true; $('mapCard').hidden = true;
   if (p.error) { out.textContent = p.error; return; }
@@ -318,13 +343,17 @@ $('form').addEventListener('submit', async e => {
       const codes = new Set(byCountry.get(country).map(a => a.code));
       area = { codes, kgmid: await countryId(country) };
     }
-    const { data, ignored } = await search($('token').value, origin, dest, area, cur, p);
+    const { data, ignored, failed = [] } = !dest && origin.includes(',')
+      ? await searchEach($('token').value, origin.split(','), area, cur, p)
+      : await search($('token').value, origin, dest, area, cur, p);
     const relayNote = !area ? '' : !area.kgmid ? 'Could not look up this country, so some airports may be missing.'
       : ignored ? 'Your Cloudflare relay needs to pass arrival_area_id on to SerpApi. Until then, airports in this country can be missing.' : '';
-    if (!data.length) { out.textContent = 'No fares found. ' + (relayNote || 'Try other dates or another airport.'); return; }
+    const failNote = failed.length ? 'No results from ' + failed.join(', ') + '.' : '';
+    if (!data.length) { out.textContent = 'No fares found. ' + (relayNote || 'Try other dates or another airport.') + ' ' + failNote; return; }
     out.replaceChildren(...data.map(f => fareRow(f, cur)));
     if (area) out.prepend(el('h2', 'Cheapest airport in ' + regions.of(country) + ': ' + data[0].city + ' (' + data[0].code + ')'));
     if (relayNote) out.prepend(el('div', relayNote, 'mute'));
+    if (failNote) out.prepend(el('div', failNote, 'mute'));
     $('tabs').hidden = !!dest;  // the map is only useful for many destinations
     found = { data, cur };
     drawn = false;
