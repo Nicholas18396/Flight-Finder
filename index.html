@@ -21,50 +21,51 @@ input,select{font:inherit;color:var(--text);background:var(--bg);border:1px soli
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
 .row:last-child{border:0}.row b{flex:1;min-width:130px}
 h2{font-size:17px;margin:0 0 6px}
+a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:pointer;margin-top:14px}.price{font-size:20px;font-weight:700;min-width:80px;text-align:right}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>✈️ Anywhere Flight Finder</h1>
-  <div class="mute">Free, no account and no API token. Enter your airport and how many months ahead to look, and this opens each travel site's own "explore anywhere" search, which lists the cheapest destinations first.</div>
-
-  <div class="card">
+  <div class="mute">The cheapest recently found fare to each destination, across all the months you pick.</div>
+  <form class="card" id="form">
     <div class="grid">
-      <div><label for="origin">Fly from (airport code)</label><input id="origin" placeholder="e.g. JAX" maxlength="3" autocapitalize="characters"></div>
+      <div><label for="origin">Fly from (airport code)</label><input id="origin" placeholder="e.g. JAX" maxlength="3" pattern="[A-Za-z]{3}" required autocapitalize="characters"></div>
       <div><label for="months">Next how many months?</label><input id="months" type="number" min="1" max="12" value="6"></div>
+      <div><label for="trip">Trip</label><select id="trip"><option value="oneway">One way</option><option value="round">Round trip</option></select></div>
       <div><label for="cur">Currency</label><select id="cur"><option>USD</option><option>EUR</option><option>GBP</option><option>CAD</option><option>AUD</option></select></div>
     </div>
-  </div>
-
-  <div class="card" id="out" hidden>
-    <h2>Search anywhere, any month</h2>
-    <div class="mute" style="margin-bottom:8px">These open the "everywhere" search. Pick "Cheapest month" or a date range there to cover all <span id="nm"></span> months at once.</div>
-    <a class="btn" id="sky">Skyscanner Everywhere</a>
-    <a class="btn alt" id="kay">Kayak Explore</a>
-    <h2 style="margin-top:20px">Google Flights Explore, month by month</h2>
-    <div id="months-list"></div>
-  </div>
-
-  <p class="mute" style="margin-top:24px;text-align:center">This page doesn't read or store any prices; the booking sites show them live. Some links may land on the site's start page, in which case type your airport there.</p>
+    <button class="btn">Find cheapest flights</button>
+  </form>
+  <div class="card" id="out" hidden aria-live="polite"></div>
+  <p class="mute" style="margin-top:24px;text-align:center">Prices come from recent Aviasales searches and can change. Check the fare before you plan around it.</p>
 </div>
 <script>
 const $ = id => document.getElementById(id);
-function build(){
-  const o = $('origin').value.trim().toUpperCase(), n = Math.min(12, Math.max(1, +$('months').value || 1)), cur = $('cur').value;
-  $('out').hidden = !/^[A-Z]{3}$/.test(o); if($('out').hidden) return;
-  $('nm').textContent = n;
-  $('sky').href = 'https://www.skyscanner.com/transport/flights/' + o.toLowerCase() + '/anywhere/';
-  $('kay').href = 'https://www.kayak.com/explore/' + o + '-anywhere';
-  let h = '';
-  for(let i = 0; i < n; i++){
-    const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + i);
-    const label = d.toLocaleDateString('en-US', {month: 'long', year: 'numeric'});
-    const q = encodeURIComponent('Flights from ' + o + ' to anywhere in ' + label);
-    h += '<div class="row"><b>' + label + '</b><a class="btn alt" href="https://www.google.com/travel/explore?q=' + q + '&curr=' + cur + '">View flights</a></div>';
-  }
-  $('months-list').innerHTML = h;
-}
-['origin', 'months', 'cur'].forEach(id => $(id).addEventListener('input', build));
+const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e; };
+const day = s => new Date(s + 'T12:00').toLocaleDateString('en-US', {month: 'short', day: 'numeric', year: 'numeric'});
+const stops = n => n ? n + (n > 1 ? ' stops' : ' stop') : 'nonstop';
+$('form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const out = $('out'), cur = $('cur').value;
+  out.hidden = false; out.textContent = 'Searching…';
+  try {
+    if (location.protocol === 'file:') throw new Error('Run "python flights.py" and use the page it opens.');
+    const q = new URLSearchParams({origin: $('origin').value, months: $('months').value, trip: $('trip').value, cur});
+    const res = await fetch('/api?' + q), data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    if (!data.length) { out.textContent = 'No recent fares found. Try more months or a bigger airport nearby.'; return; }
+    out.replaceChildren(...data.map(f => {
+      const row = el('div', '', 'row'), info = el('b', f.city + ' (' + f.code + ')');
+      let text = day(f.depart) + ', ' + stops(f.stops);
+      if (f.back) text += '. Back ' + day(f.back) + ', ' + stops(f.back_stops);
+      info.append(el('div', text + '. ' + f.airline, 'mute'));
+      row.append(info, el('span', new Intl.NumberFormat('en-US', {style: 'currency', currency: cur}).format(f.price), 'price'));
+      if (f.link) { const a = el('a', 'Check fare'); a.href = f.link; a.target = '_blank'; a.rel = 'noopener noreferrer'; row.append(a); }
+      return row;
+    }));
+  } catch (err) { out.textContent = err.message; }
+});
 </script>
 </body>
 </html>
