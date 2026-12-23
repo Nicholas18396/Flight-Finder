@@ -33,21 +33,21 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
 <body>
 <div class="wrap">
   <h1>✈️ Anywhere Flight Finder</h1>
-  <div class="mute">The lowest fare Google Travel Explore suggests for each destination, across the dates you pick.</div>
+  <div class="mute">The lowest fare Google Travel Explore suggests for each destination, from one search.</div>
   <form class="card" id="form">
     <div style="margin-bottom:12px"><label for="relay">Your Cloudflare relay address</label><input id="relay" type="url" required placeholder="https://flight-relay.yourname.workers.dev"></div>
     <div style="margin-bottom:12px"><label for="token">Relay passcode (the one you set in Cloudflare)</label><input id="token" type="password" required autocomplete="off"></div>
     <div class="grid">
-      <div><label for="origin">Fly from (blank = compare nearby)</label><input id="origin" placeholder="e.g. JAX or JAX,MCO" autocapitalize="characters"></div>
-      <div><label for="dest">Fly to (blank = anywhere)</label><input id="dest" placeholder="e.g. DEN" maxlength="3" pattern="[A-Za-z]{3}" autocapitalize="characters"></div>
-      <div><label for="country">Destination country</label><input id="country" list="countries" placeholder="Type or pick" autocomplete="off"><datalist id="countries"></datalist></div>
-      <div><label for="airport">Airport in that country</label><select id="airport" disabled><option value="">Choose a country first</option></select></div>
+      <div><label for="fromCountry">From: country</label><select id="fromCountry"><option value="US">United States</option></select></div>
+      <div><label for="origin">From: airport</label><select id="origin"></select></div>
+      <div><label for="toCountry">To: country</label><select id="toCountry"><option value="">Anywhere</option></select></div>
+      <div><label for="dest">To: airport</label><select id="dest" disabled><option value="">Anywhere</option></select></div>
       <div><label for="trip">Trip</label><select id="trip"><option value="round">Round trip</option><option value="oneway">One way</option></select></div>
-      <div id="lengthBox"><label for="length">Trip length (days)</label><input id="length" type="number" min="1" step="1" value="7" required></div>
-      <div><label for="when">When</label><select id="when"><option value="months">In the next few months</option><option value="dates">Between two dates</option></select></div>
-      <div id="monthsBox"><label for="months">Next how many months?</label><input id="months" type="number" min="1" max="6" value="6" required></div>
-      <div id="fromBox" hidden><label for="from">Earliest departure</label><input id="from" type="date" disabled required></div>
-      <div id="toBox" hidden><label for="to">Latest return</label><input id="to" type="date" disabled required></div>
+      <div><label for="when">When</label><select id="when"><option value="any">Any time in the next 6 months</option><option value="month">In one month</option><option value="dates">Exact dates</option></select></div>
+      <div id="monthBox" hidden><label for="month">Month</label><select id="month" disabled></select></div>
+      <div id="lengthBox"><label for="length">Trip length</label><select id="length"><option value="1">Weekend</option><option value="2" selected>1 week</option><option value="3">2 weeks</option></select></div>
+      <div id="fromBox" hidden><label for="from">Departure date</label><input id="from" type="date" disabled required></div>
+      <div id="toBox" hidden><label for="to">Return date</label><input id="to" type="date" disabled required></div>
       <div><label for="cur">Currency</label><select id="cur"><option>USD</option><option>EUR</option><option>GBP</option><option>CAD</option><option>AUD</option></select></div>
     </div>
     <div class="mute" id="plan" style="margin-top:12px" aria-live="polite"></div>
@@ -61,7 +61,7 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
     <div id="pick"></div>
     <div id="tip" hidden></div>
   </div>
-  <p class="mute" style="margin-top:24px;text-align:center">Prices come from Google Travel Explore through SerpApi and can change. Each departure date checked uses one SerpApi search. Check the fare before you plan around it.</p>
+  <p class="mute" style="margin-top:24px;text-align:center">Prices come from Google Travel Explore through SerpApi and can change. Each search on this page uses one SerpApi search. Check the fare before you plan around it.</p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/topojson-client@3/dist/topojson-client.min.js"></script>
@@ -93,57 +93,55 @@ const monthsAhead = n => {
   return iso(new Date(t.getFullYear(), t.getMonth() + n, Math.min(t.getDate(), last), 12));
 };
 
-// Works out which departure dates to search from the form.
+// Reads the date choices from the form.
 function plan() {
-  const oneWay = $('trip').value === 'oneway', byDates = $('when').value === 'dates';
-  const length = oneWay ? 0 : Number($('length').value);
+  const oneWay = $('trip').value === 'oneway', when = $('when').value;
+  if (when !== 'dates') return { oneWay, when, month: when === 'month' ? Number($('month').value) : 0, duration: Number($('length').value) };
+  const depart = $('from').value, back = oneWay ? '' : $('to').value;
   const tomorrow = addDays(iso(new Date()), 1), limit = monthsAhead(6);
-  const start = byDates ? $('from').value : tomorrow;
-  const end = byDates ? $('to').value : monthsAhead(Number($('months').value));
-  if (!oneWay && !(Number.isInteger(length) && length >= 1)) return { error: 'Enter a trip length of 1 day or more.' };
-  if (!start || !end) return { error: byDates ? 'Pick both dates.' : 'Enter the number of months.' };
-  if (start < tomorrow || end > limit) return { error: 'Dates must be between ' + day(tomorrow) + ' and ' + day(limit) + ', the furthest Google Travel Explore goes.' };
-  const room = daysBetween(start, end) - length;  // days between the first and last possible departure
-  if (room < 0) return { error: oneWay ? 'The end date is before the start date.' : 'A ' + length + '-day trip does not fit between those dates.' };
-  const possible = room + 1;
-  // Always one search. If several departure dates fit, check the middle one.
-  const departs = [addDays(start, Math.floor(room / 2))];
-  return { departs, possible, length, oneWay };
+  if (!depart || (!oneWay && !back)) return { error: oneWay ? 'Pick a departure date.' : 'Pick both dates.' };
+  if (depart < tomorrow || (back || depart) > limit) return { error: 'Dates must be between ' + day(tomorrow) + ' and ' + day(limit) + '.' };
+  if (back && back <= depart) return { error: 'The return date must be after the departure date.' };
+  return { oneWay, when, depart, back };
 }
 
-async function search(passcode, origin, dest, cur, { departs, length, oneWay }, progress) {
-  let done = 0;
-  const one = async depart => {
-    const back = oneWay ? '' : addDays(depart, length);
-    const q = new URLSearchParams({passcode, departure_id: origin, currency: cur, outbound_date: depart, type: oneWay ? 2 : 1});
+// Makes exactly one search. With flexible dates, Google picks the dates for each fare.
+async function search(passcode, origin, dest, area, cur, { oneWay, when, month, duration, depart, back }) {
+  const q = new URLSearchParams({passcode, departure_id: origin, currency: cur, type: oneWay ? 2 : 1});
+  if (when === 'dates') {
+    q.set('outbound_date', depart);
     if (back) q.set('return_date', back);
-    if (dest) q.set('arrival_id', dest);
-    try {
-      const res = await fetch(API + '/explore?' + q);
-      const json = await res.json();
-      if (json.error && !/any results/i.test(json.error)) throw new Error(json.error);
-      if (dest && !json.flights && json.destinations?.length)
-        throw new Error('The search ignored your destination. Your Cloudflare relay needs to pass arrival_id on to SerpApi.');
-      // With a destination, the search returns a list of flights with the dates at the top level.
-      const list = !dest ? json.destinations || [] : (json.flights || []).map(f => ({
-        name: f.arrival_airport?.name || dest, destination_airport: { code: f.arrival_airport?.id || dest },
-        from_code: f.departure_airport?.id || '', flight_price: f.price, airline: f.airline, number_of_stops: f.number_of_stops,
-        start_date: json.start_date, end_date: json.end_date, link: json.google_flights_link
-      }));
-      // If the relay drops the dates, the fares come back for other days. Never show those.
-      if (list.some(f => (f.start_date && f.start_date !== depart) || (back && f.end_date && f.end_date !== back)))
-        throw new Error('The fares came back for different dates. Your Cloudflare relay needs to pass outbound_date and return_date on to SerpApi.');
-      return { list: list.map(f => ({ ...f, start_date: depart, end_date: back })) };
-    } catch (err) {
-      return { list: [], error: err instanceof TypeError ? 'Could not reach your relay. Check the address and your connection.' : err.message };
-    } finally { progress(++done); }
-  };
-  const results = [];
-  for (let i = 0; i < departs.length; i += 4)  // 4 at a time
-    results.push(...await Promise.all(departs.slice(i, i + 4).map(one)));
-  const failed = results.filter(r => r.error);
-  if (failed.length === departs.length) throw new Error(failed[0].error);
-  const all = results.flatMap(r => r.list);
+  } else {
+    if (month) q.set('month', month);
+    if (!oneWay) q.set('travel_duration', duration);
+  }
+  if (dest) q.set('arrival_id', dest);
+  if (area?.kgmid) q.set('arrival_area_id', area.kgmid);
+  let json;
+  try { json = await (await fetch(API + '/explore?' + q)).json(); }
+  catch { throw new Error('Could not reach your relay. Check the address and your connection.'); }
+  if (json.error && !/any results/i.test(json.error)) throw new Error(json.error);
+  if (dest && !json.flights && json.destinations?.length)
+    throw new Error('The search ignored your destination. Your Cloudflare relay needs to pass arrival_id on to SerpApi.');
+  // With a destination, the search returns a list of flights with the dates at the top level.
+  const list = !dest ? json.destinations || [] : (json.flights || []).map(f => ({
+    name: f.arrival_airport?.name || dest, destination_airport: { code: f.arrival_airport?.id || dest },
+    from_code: f.departure_airport?.id || '', flight_price: f.price, airline: f.airline, number_of_stops: f.number_of_stops,
+    start_date: json.start_date, end_date: json.end_date, link: json.google_flights_link
+  }));
+  // If the relay drops the date choices, the fares come back for other dates. Never show those.
+  const wrong = list.some(f => {
+    if (when === 'dates') return (f.start_date && f.start_date !== depart) || (back && f.end_date && f.end_date !== back);
+    if (month && f.start_date && Number(f.start_date.slice(5, 7)) !== month) return true;
+    if (oneWay || !f.start_date || !f.end_date) return false;
+    const nights = daysBetween(f.start_date, f.end_date);
+    return (duration === 1 && nights > 5) || (duration === 3 && nights < 10);
+  });
+  if (wrong) throw new Error('The fares came back for different dates. Your Cloudflare relay needs to pass ' +
+    (when === 'dates' ? 'outbound_date and return_date' : 'month and travel_duration') + ' on to SerpApi.');
+  // Keep only airports in the chosen country, even if the relay did not pass the country on.
+  const all = area ? list.filter(f => area.codes.has(f.destination_airport?.code)) : list;
+  const ignored = !!area && all.length < list.length;
   const best = {};  // anywhere: cheapest per destination. One destination: every different fare.
   for (const f of all) {
     const code = f.destination_airport?.code || f.name;
@@ -157,7 +155,7 @@ async function search(passcode, origin, dest, cur, { departs, length, oneWay }, 
     at: f.gps_coordinates ? [f.gps_coordinates.longitude, f.gps_coordinates.latitude] : null, from,
     link: f.link || 'https://www.google.com/travel/flights?q=' + encodeURIComponent('Flights from ' + (f.from_code || origin) + ' to ' + (f.destination_airport?.code || f.name) + ' on ' + f.start_date + (f.end_date ? ' returning ' + f.end_date : ' one way'))
   }));
-  return { data, failed: failed.length, error: failed[0]?.error };
+  return { data, ignored };
 }
 
 function fareRow(f, cur) {
@@ -229,72 +227,80 @@ $('listBtn').addEventListener('click', () => show(false));
 $('mapBtn').addEventListener('click', () => show(true));
 
 function refresh() {
-  const oneWay = $('trip').value === 'oneway', byDates = $('when').value === 'dates';
+  const oneWay = $('trip').value === 'oneway', when = $('when').value;
   const toggle = (name, on) => { $(name + 'Box').hidden = !on; $(name).disabled = !on; };
-  toggle('length', !oneWay); toggle('months', !byDates); toggle('from', byDates); toggle('to', byDates);
-  $('to').previousElementSibling.textContent = oneWay ? 'Latest departure' : 'Latest return';
+  toggle('month', when === 'month'); toggle('length', !oneWay && when !== 'dates');
+  toggle('from', when === 'dates'); toggle('to', when === 'dates' && !oneWay);
   $('from').min = $('to').min = addDays(iso(new Date()), 1);
   $('from').max = $('to').max = monthsAhead(6);
-  const p = plan();
-  $('plan').textContent = p.error || 'This will use 1 search, leaving ' + day(p.departs[0]) +
-    (p.possible > 1 ? ' (1 of ' + p.possible + ' possible departure dates).' : '.');
+  $('plan').textContent = plan().error || 'This will use 1 search.';
 }
-// Picking dates sets the trip length to the longest that fits. You can then lower it.
-function fillLength() {
-  const from = $('from').value, to = $('to').value;
-  if ($('when').value === 'dates' && from && to && to > from) $('length').value = daysBetween(from, to);
+for (let i = 0, t = new Date(); i < 6; i++) {
+  const d = new Date(t.getFullYear(), t.getMonth() + i, 1);
+  $('month').append(new Option(d.toLocaleDateString('en-US', {month: 'long', year: 'numeric'}), d.getMonth() + 1));
 }
-for (const id of ['when', 'from', 'to']) $(id).addEventListener('change', fillLength);
 $('form').addEventListener('input', refresh);
 $('form').addEventListener('change', refresh);
 refresh();
 
-// Country and airport picker. The airport list comes from your relay.
-let byCountry;  // Map of country name to its airports
+// From and To dropdowns. The airport list comes from your relay.
+let byCountry;  // Map of country code to its airports
+const regions = new Intl.DisplayNames(['en'], {type: 'region'});
 async function loadCountries() {
   const relay = $('relay').value.trim().replace(/\/+$/, '');
   if (byCountry || !relay) return;
   try {
     const list = await (await fetch(relay + '/airports')).json();
-    const names = new Intl.DisplayNames(['en'], {type: 'region'});
     const map = new Map();
     for (const a of list) {
       if (!a.country_code || a.flightable === false || (a.iata_type && a.iata_type !== 'airport')) continue;
-      const country = names.of(a.country_code);
-      if (!map.has(country)) map.set(country, []);
-      map.get(country).push({ code: a.code, name: a.name || a.code });
+      if (!map.has(a.country_code)) map.set(a.country_code, []);
+      map.get(a.country_code).push({ code: a.code, name: a.name || a.code });
     }
     if (!map.size) return;
+    for (const l of map.values()) l.sort((a, b) => a.name.localeCompare(b.name));
     byCountry = map;
-    $('countries').replaceChildren(...[...map.keys()].sort().map(c => new Option(c, c)));
-    showAirports();
-  } catch { $('airport').options[0].textContent = 'Could not load airports'; }
+    const options = () => [...map.keys()].map(c => new Option(regions.of(c), c)).sort((a, b) => a.text.localeCompare(b.text));
+    $('fromCountry').replaceChildren(...options());
+    $('fromCountry').value = map.has('US') ? 'US' : $('fromCountry').options[0].value;
+    $('toCountry').replaceChildren(new Option('Anywhere', ''), ...options());
+    showFrom(); showTo();
+  } catch { $('plan').textContent = 'Could not load the country list. Check your relay address.'; }
 }
-function showAirports() {
-  if (!byCountry) return;
-  const typed = $('country').value.trim().toLowerCase();
-  const country = [...byCountry.keys()].find(c => c.toLowerCase() === typed);
-  const list = country ? byCountry.get(country).slice().sort((a, b) => a.name.localeCompare(b.name)) : [];
-  const first = new Option(country ? 'Pick an airport (' + list.length + ')' : 'Choose a country first', '');
-  $('airport').replaceChildren(first, ...list.map(a => new Option(a.name + ' (' + a.code + ')', a.code)));
-  $('airport').disabled = !country;
+const airportOptions = code => (byCountry?.get(code) || []).map(a => new Option(a.name + ' (' + a.code + ')', a.code));
+function showFrom() {
+  const c = $('fromCountry').value;
+  const nearby = c === 'US' ? [new Option('Compare nearby (' + NEARBY + ')', NEARBY)] : [];
+  $('origin').replaceChildren(...nearby, ...airportOptions(c));
 }
-$('country').addEventListener('focus', loadCountries);
-$('country').addEventListener('input', showAirports);
+function showTo() {
+  const c = $('toCountry').value;
+  $('dest').replaceChildren(new Option(c ? 'Find the cheapest airport' : 'Anywhere', ''), ...airportOptions(c));
+  $('dest').disabled = !c;
+}
+// Looks up the ID Google uses for a country, from Wikidata.
+async function countryId(code) {
+  try {
+    const query = 'SELECT ?id WHERE { ?c wdt:P297 "' + code + '"; wdt:P646 ?id } LIMIT 1';
+    const res = await fetch('https://query.wikidata.org/sparql?format=json&query=' + encodeURIComponent(query));
+    return (await res.json()).results.bindings[0]?.id.value || '';
+  } catch { return ''; }
+}
+$('fromCountry').addEventListener('change', showFrom);
+$('toCountry').addEventListener('change', showTo);
 $('relay').addEventListener('change', loadCountries);
-$('airport').addEventListener('change', () => { if ($('airport').value) $('dest').value = $('airport').value; });
+showFrom();
 loadCountries();
 
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
   const out = $('out'), cur = $('cur').value;
-  const dest = $('dest').value.trim().toUpperCase();
+  const dest = $('dest').value, country = dest ? '' : $('toCountry').value;
   const p = plan(), button = e.target.querySelector('button');
-  const codes = $('origin').value.toUpperCase().split(/[\s,]+/).filter(Boolean);
+  const origin = $('origin').value;
   if (!p.error) {
-    if (!codes.length && !dest) p.error = 'Enter where you are flying from, or a destination to compare nearby airports.';
-    else if (codes.some(c => !/^[A-Z]{3}$/.test(c)) || codes.length > 7) p.error = 'Fly from takes up to 7 three-letter airport codes, separated by commas.';
-    else if (codes.length > 1 && !dest) p.error = 'Add a destination to compare several airports.';
+    if (!origin) p.error = 'Pick the airport you are flying from.';
+    else if (origin.includes(',') && !dest && !country) p.error = 'To compare nearby airports, pick a destination country. For Anywhere, pick one airport.';
   }
   show(false); $('tabs').hidden = true; $('mapCard').hidden = true;
   if (p.error) { out.textContent = p.error; return; }
@@ -303,12 +309,18 @@ $('form').addEventListener('submit', async e => {
   try {
     API = $('relay').value.trim().replace(/\/+$/, '');
     try { localStorage.setItem('relay', API); } catch {}
-    const origin = codes.join(',') || NEARBY;
-    const { data, failed, error } = await search($('token').value, origin, dest, cur, p,
-      n => { out.textContent = 'Searching… ' + n + ' of ' + p.departs.length + ' dates done'; });
-    if (!data.length) { out.textContent = 'No fares found.' + (error ? ' ' + error : ' Try another airport.'); return; }
+    let area = null;
+    if (country) {
+      const codes = new Set(byCountry.get(country).map(a => a.code));
+      area = { codes, kgmid: await countryId(country) };
+    }
+    const { data, ignored } = await search($('token').value, origin, dest, area, cur, p);
+    const relayNote = !area ? '' : !area.kgmid ? 'Could not look up this country, so some airports may be missing.'
+      : ignored ? 'Your Cloudflare relay needs to pass arrival_area_id on to SerpApi. Until then, airports in this country can be missing.' : '';
+    if (!data.length) { out.textContent = 'No fares found. ' + (relayNote || 'Try other dates or another airport.'); return; }
     out.replaceChildren(...data.map(f => fareRow(f, cur)));
-    if (failed) out.prepend(el('div', failed + ' date(s) did not load, so these results are incomplete: ' + error, 'mute'));
+    if (area) out.prepend(el('h2', 'Cheapest airport in ' + regions.of(country) + ': ' + data[0].city + ' (' + data[0].code + ')'));
+    if (relayNote) out.prepend(el('div', relayNote, 'mute'));
     $('tabs').hidden = !!dest;  // the map is only useful for many destinations
     found = { data, cur };
     drawn = false;
