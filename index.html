@@ -53,7 +53,8 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
       <div><label for="cur">Currency</label><select id="cur"><option>USD</option><option>EUR</option><option>GBP</option><option>CAD</option><option>AUD</option></select></div>
     </div>
     <div class="mute" id="plan" style="margin-top:12px" aria-live="polite"></div>
-    <button class="btn">Find cheapest flights</button>
+    <button class="btn">Find cheapest flights</button> <button type="button" class="btn alt" id="dealsBtn">Find deals below average</button>
+    <div class="mute" style="margin-top:8px">Deals uses 1 search. It uses your airport, dates and trip length, and shows only the destinations Google lists.</div>
   </form>
   <div class="tabs" id="tabs" hidden><button type="button" id="listBtn" aria-pressed="true">List</button><button type="button" id="mapBtn" aria-pressed="false">Map</button></div>
   <div class="card" id="out" hidden aria-live="polite"></div>
@@ -255,13 +256,44 @@ async function search(passcode, origin, dest, area, cur, { oneWay, when, month, 
   return { data, ignored };
 }
 
+// One call to the relay's /deals or /price route.
+async function relayGet(path, params) {
+  let json;
+  try { json = await (await fetch(API + path + '?' + new URLSearchParams(params))).json(); }
+  catch { throw new Error('No usable reply from your relay. Check that you added the ' + path + ' route to your Worker.'); }
+  if (json.error) throw new Error(json.error);
+  return json;
+}
+
+// Asks Google Flights whether fares for this exact trip are low, typical or high. One search.
+function priceButton(f, cur) {
+  const box = el('div', '', 'mute'), button = el('button', 'Check price level', 'btn alt');
+  box.style.width = '100%';
+  button.type = 'button';
+  box.append(button);
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      const params = {passcode: $('token').value, departure_id: f.fromCode, arrival_id: f.code, outbound_date: f.depart, currency: cur, type: f.back ? 1 : 2};
+      if (f.back) params.return_date = f.back;
+      const info = (await relayGet('/price', params)).price_insights;
+      if (!info?.typical_price_range) { box.textContent = 'Google has no typical price for this trip.'; return; }
+      const [low, high] = info.typical_price_range;
+      box.textContent = money(info.lowest_price, cur) + ' is ' + info.price_level + ' for this trip. Typical range: ' + money(low, cur) + ' to ' + money(high, cur) + '.';
+    } catch (err) { box.replaceChildren(button, ' ' + err.message); button.disabled = false; }
+  });
+  return box;
+}
+
 function fareRow(f, cur) {
   const row = el('div', '', 'row'), info = el('b', (f.fromCode ? f.fromCode + ' → ' : '') + f.city + ' (' + f.code + ')');
   let text = [f.depart && day(f.depart), f.stops != null && stops(f.stops)].filter(Boolean).join(', ');
   if (f.back) text += '. Back ' + day(f.back) + (f.depart ? ' (' + daysBetween(f.depart, f.back) + ' days)' : '');
   info.append(el('div', text + '. ' + f.airline, 'mute'));
+  if (f.average) info.append(el('div', (f.discount > 0 ? f.discount + '% below' : 'Not below') + ' the average of ' + money(f.average, cur), 'mute'));
   row.append(info, el('span', money(f.price, cur), 'price'));
   if (f.link) { const a = el('a', 'Check fare'); a.href = f.link; a.target = '_blank'; a.rel = 'noopener noreferrer'; row.append(a); }
+  if (f.deal && f.fromCode && f.depart) row.append(priceButton(f, cur));
   return row;
 }
 const money = (n, cur) => new Intl.NumberFormat('en-US', {style: 'currency', currency: cur}).format(n);
@@ -450,6 +482,77 @@ $('form').addEventListener('submit', async e => {
     found = { data, cur };
     drawn = false;
     if (!dest && $('mapBtn').getAttribute('aria-pressed') === 'true') show(true);
+  } catch (err) { out.textContent = err.message; }
+  finally { button.disabled = false; }
+});
+
+// Turns the form's date choices into the deals search's own parameters.
+function dealDates(p) {
+  const q = {};
+  // The deals search numbers its trip lengths differently: 1 is a week, 2 is a weekend.
+  const preset = () => { if (!p.oneWay) q.travel_duration = {1: 2, 2: 1, 3: 3}[p.duration]; };
+  if (p.when === 'dates') {
+    q.outbound_date = p.depart;
+    if (p.back) q.return_date = p.back;
+  } else if (p.when === 'range') {
+    const departs = p.pairs.map(x => x.depart).sort();
+    q.outbound_date = departs[0] + ',' + departs.at(-1);
+    if (!p.oneWay) q.trip_length = $('minDays').value + ',' + $('maxDays').value;
+  } else {
+    if (p.month) {
+      const now = new Date(), year = now.getFullYear() + (p.month < now.getMonth() + 1 ? 1 : 0);
+      const tomorrow = addDays(iso(now), 1), first = iso(new Date(year, p.month - 1, 1, 12));
+      q.outbound_date = (first < tomorrow ? tomorrow : first) + ',' + iso(new Date(year, p.month, 0, 12));
+    }
+    preset();
+  }
+  return q;
+}
+
+function showDeals(all, cur) {
+  const out = $('out'), label = el('label', 'Show'), pick = document.createElement('select'), list = el('div', '');
+  pick.append(new Option('Below average, biggest discount first', 'discount'), new Option('All deals, lowest price first', 'price'));
+  const fill = () => {
+    const data = pick.value === 'price' ? [...all].sort((a, b) => a.price - b.price)
+      : all.filter(f => f.discount > 0).sort((a, b) => b.discount - a.discount);
+    list.replaceChildren(...data.map(f => fareRow(f, cur)));
+    if (!data.length) list.textContent = 'None of these are listed below average. Choose "All deals" to see them.';
+  };
+  pick.addEventListener('change', fill);
+  out.replaceChildren(label, pick, list);
+  fill();
+}
+
+$('dealsBtn').addEventListener('click', async () => {
+  if (!$('relay').reportValidity() || !$('token').reportValidity()) return;
+  const out = $('out'), cur = $('cur').value, p = plan(), button = $('dealsBtn');
+  const dest = $('dest').value, country = dest ? '' : $('toCountry').value;
+  const origin = $('origin').value || ($('fromCountry').value === 'US' ? NEARBY : '');
+  show(false); $('tabs').hidden = true;
+  if (p.error || !origin) { out.textContent = p.error || 'Pick the airport you are flying from.'; return; }
+  out.textContent = 'Searching for deals…';
+  button.disabled = true;
+  try {
+    API = $('relay').value.trim().replace(/\/+$/, '');
+    try { localStorage.setItem('relay', API); } catch {}
+    const json = await relayGet('/deals', {passcode: $('token').value, departure_id: origin, currency: cur, type: p.oneWay ? 2 : 1, ...dealDates(p)});
+    if (!Array.isArray(json.deals)) throw new Error('No deals came back. Check the /deals route in your Worker, or try other dates.');
+    // The deals search has no destination setting, so the destination is filtered here.
+    const codes = dest ? new Set([dest]) : country ? new Set(byCountry.get(country).map(a => a.code)) : null;
+    const latest = p.when === 'range' && !p.oneWay ? $('to').value : '';
+    const wanted = json.deals.filter(d => d.price && (!codes || codes.has(d.arrival_airport_code)) && (!latest || d.return_date <= latest));
+    if (!wanted.length) { out.textContent = 'No deals match. Try Anywhere or wider dates, or use Find cheapest flights.'; return; }
+    const from = await airportSpot(origin.split(',')[0]);
+    const data = await Promise.all(wanted.map(async d => ({
+      deal: true, code: d.arrival_airport_code, fromCode: d.departure_airport_code || '', city: d.name, price: d.price,
+      average: d.average_price, discount: d.discount_percentage, airline: d.airline || '',
+      depart: d.outbound_date, back: d.return_date, stops: d.stops, link: d.flight_link,
+      at: await airportSpot(d.arrival_airport_code), from
+    })));
+    showDeals(data, cur);
+    found = { data: [...data].sort((a, b) => a.price - b.price), cur };  // the map expects price order
+    drawn = false;
+    $('tabs').hidden = false;
   } catch (err) { out.textContent = err.message; }
   finally { button.disabled = false; }
 });
