@@ -39,8 +39,8 @@ h2{font-size:17px;margin:0 0 6px}
   <div class="card" id="out" hidden>
     <h2>Search anywhere, any month</h2>
     <div class="mute" style="margin-bottom:8px">These open the "everywhere" search. Pick "Cheapest month" or a date range there to cover all <span id="nm"></span> months at once.</div>
-    <a class="btn" id="sky" target="_blank" rel="noopener noreferrer">Skyscanner Everywhere</a>
-    <a class="btn alt" id="kay" target="_blank" rel="noopener noreferrer">Kayak Explore</a>
+    <a class="btn" id="sky">Skyscanner Everywhere</a>
+    <a class="btn alt" id="kay">Kayak Explore</a>
     <h2 style="margin-top:20px">Google Flights Explore, month by month</h2>
     <div id="months-list"></div>
   </div>
@@ -60,7 +60,7 @@ function build(){
     const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + i);
     const label = d.toLocaleDateString('en-US', {month: 'long', year: 'numeric'});
     const q = encodeURIComponent('Flights from ' + o + ' to anywhere in ' + label);
-    h += '<div class="row"><b>' + label + '</b><a class="btn alt" target="_blank" rel="noopener noreferrer" href="https://www.google.com/travel/explore?q=' + q + '&curr=' + cur + '">Open in Google Flights</a></div>';
+    h += '<div class="row"><b>' + label + '</b><a class="btn alt" href="https://www.google.com/travel/explore?q=' + q + '&curr=' + cur + '">View flights</a></div>';
   }
   $('months-list').innerHTML = h;
 }
