@@ -139,6 +139,10 @@ async function search(passcode, origin, dest, area, cur, { oneWay, when, month, 
   });
   if (wrong) throw new Error('The fares came back for different dates. Your Cloudflare relay needs to pass ' +
     (when === 'dates' ? 'outbound_date and return_date' : 'month and travel_duration') + ' on to SerpApi.');
+  // Google sometimes returns places with no price or airport. Say so instead of filtering them all out.
+  if (!dest && list.length && !list.some(f => f.flight_price))
+    throw new Error('Google returned ' + list.length + ' places but no prices for this search. ' +
+      (origin.includes(',') ? 'Try a single departure airport, such as MCO.' : 'Try other dates or another departure airport.'));
   // Keep only airports in the chosen country, even if the relay did not pass the country on.
   const all = area ? list.filter(f => area.codes.has(f.destination_airport?.code)) : list;
   const ignored = !!area && all.length < list.length;

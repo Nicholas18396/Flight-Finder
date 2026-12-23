@@ -1,26 +1,58 @@
-// Relay for Anywhere Flight Finder (Google Travel Explore via SerpApi).
-// Needs two secrets in the Worker's settings: SERPAPI_KEY and PASSCODE.
+// Flight relay for Anywhere Flight Finder.
+// Needs two secrets in Cloudflare (Settings > Variables and Secrets):
+//   SERPAPI_KEY  your SerpApi private key
+//   PASSCODE     the passcode you type into the page
+
+// The only settings the page is allowed to pass on to SerpApi.
+const ALLOWED = ['departure_id', 'arrival_id', 'arrival_area_id', 'currency', 'type',
+  'outbound_date', 'return_date', 'month', 'travel_duration'];
+
+const AIRPORTS = 'https://api.travelpayouts.com/data/en/airports.json';
+
+const HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, OPTIONS',
+  'Content-Type': 'application/json; charset=utf-8'
+};
+
+const reply = (body, status = 200) =>
+  new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: HEADERS });
+
 export default {
   async fetch(request, env) {
+    if (request.method === 'OPTIONS') return new Response(null, { headers: HEADERS });
+    if (request.method !== 'GET') return reply({ error: 'Only GET is supported.' }, 405);
+
     const url = new URL(request.url);
-    const headers = { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'application/json' };
-    const reply = (status, error) => new Response(JSON.stringify({ error }), { status, headers });
 
-    // Airport locations, used to place the star on the map.
-    if (url.pathname === '/airports') {
-      const res = await fetch('https://api.travelpayouts.com/data/en/airports.json');
-      return new Response(res.body, { status: res.status, headers });
-    }
-    if (url.pathname !== '/explore') return reply(404, 'Not found');
-    if (!env.SERPAPI_KEY || !env.PASSCODE) return reply(500, 'Add the SERPAPI_KEY and PASSCODE secrets to your Worker.');
-    if (url.searchParams.get('passcode') !== env.PASSCODE) return reply(401, 'Wrong passcode.');
+    try {
+      // Airport list for the dropdowns and map. Public data, cached for a day.
+      if (url.pathname === '/airports') {
+        const res = await fetch(AIRPORTS, { cf: { cacheTtl: 86400, cacheEverything: true } });
+        if (!res.ok) return reply({ error: 'Could not load the airport list.' }, 502);
+        return new Response(res.body, { headers: HEADERS });
+      }
 
-    const query = new URLSearchParams({ engine: 'google_travel_explore', gl: 'us', hl: 'en', api_key: env.SERPAPI_KEY });
-    for (const name of ['departure_id', 'month', 'type', 'travel_duration', 'currency']) {
-      const value = url.searchParams.get(name);
-      if (value) query.set(name, value);
+      if (url.pathname === '/explore') {
+        if (!env.SERPAPI_KEY || !env.PASSCODE)
+          return reply({ error: 'The relay is missing the SERPAPI_KEY or PASSCODE secret.' }, 500);
+        if (url.searchParams.get('passcode') !== env.PASSCODE)
+          return reply({ error: 'Wrong relay passcode.' }, 401);
+
+        const q = new URLSearchParams({ engine: 'google_travel_explore', hl: 'en', gl: 'us' });
+        for (const name of ALLOWED) {
+          const value = url.searchParams.get(name);
+          if (value) q.set(name, value);
+        }
+        q.set('api_key', env.SERPAPI_KEY);
+
+        const res = await fetch('https://serpapi.com/search.json?' + q);
+        return reply(await res.text(), res.status);
+      }
+
+      return reply({ error: 'Not found.' }, 404);
+    } catch {
+      return reply({ error: 'The relay could not complete the request.' }, 502);
     }
-    const res = await fetch('https://serpapi.com/search.json?' + query);
-    return new Response(res.body, { status: res.status, headers });
   }
 };
