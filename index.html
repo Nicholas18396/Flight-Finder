@@ -39,6 +39,7 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
     <div style="margin-bottom:12px"><label for="token">Relay passcode (the one you set in Cloudflare)</label><input id="token" type="password" required autocomplete="off"></div>
     <div class="grid">
       <div><label for="origin">Fly from (airport code)</label><input id="origin" placeholder="e.g. JAX" maxlength="3" pattern="[A-Za-z]{3}" required autocapitalize="characters"></div>
+      <div><label for="dest">Fly to (blank = anywhere)</label><input id="dest" placeholder="e.g. DEN" maxlength="3" pattern="[A-Za-z]{3}" autocapitalize="characters"></div>
       <div><label for="trip">Trip</label><select id="trip"><option value="round">Round trip</option><option value="oneway">One way</option></select></div>
       <div id="lengthBox"><label for="length">Trip length (days)</label><input id="length" type="number" min="1" step="1" value="7" required></div>
       <div><label for="when">When</label><select id="when"><option value="months">In the next few months</option><option value="dates">Between two dates</option></select></div>
@@ -108,17 +109,25 @@ function plan() {
   return { departs, possible, length, oneWay };
 }
 
-async function search(passcode, origin, cur, { departs, length, oneWay }, progress) {
+async function search(passcode, origin, dest, cur, { departs, length, oneWay }, progress) {
   let done = 0;
   const one = async depart => {
     const back = oneWay ? '' : addDays(depart, length);
     const q = new URLSearchParams({passcode, departure_id: origin, currency: cur, outbound_date: depart, type: oneWay ? 2 : 1});
     if (back) q.set('return_date', back);
+    if (dest) q.set('arrival_id', dest);
     try {
       const res = await fetch(API + '/explore?' + q);
       const json = await res.json();
       if (json.error && !/any results/i.test(json.error)) throw new Error(json.error);
-      const list = json.destinations || [];
+      if (dest && !json.flights && json.destinations?.length)
+        throw new Error('The search ignored your destination. Your Cloudflare relay needs to pass arrival_id on to SerpApi.');
+      // One route returns a list of flights with the dates at the top level.
+      const list = !dest ? json.destinations || [] : (json.flights || []).map(f => ({
+        name: f.arrival_airport?.name || dest, destination_airport: { code: f.arrival_airport?.id || dest },
+        flight_price: f.price, airline: f.airline, number_of_stops: f.number_of_stops,
+        start_date: json.start_date, end_date: json.end_date, link: json.google_flights_link
+      }));
       // If the relay drops the dates, the fares come back for other days. Never show those.
       if (list.some(f => (f.start_date && f.start_date !== depart) || (back && f.end_date && f.end_date !== back)))
         throw new Error('The fares came back for different dates. Your Cloudflare relay needs to pass outbound_date and return_date on to SerpApi.');
@@ -132,17 +141,19 @@ async function search(passcode, origin, cur, { departs, length, oneWay }, progre
     results.push(...await Promise.all(departs.slice(i, i + 4).map(one)));
   const failed = results.filter(r => r.error);
   if (failed.length === departs.length) throw new Error(failed[0].error);
-  const best = {};  // cheapest fare per destination across the dates that loaded
-  for (const f of results.flatMap(r => r.list)) {
-    const key = f.destination_airport?.code || f.name;
+  const all = results.flatMap(r => r.list);
+  const best = {};  // anywhere: cheapest per destination. One destination: every different fare.
+  for (const f of all) {
+    const code = f.destination_airport?.code || f.name;
+    const key = dest ? [code, f.start_date, f.airline, f.number_of_stops].join('|') : code;
     if (f.flight_price && (!best[key] || f.flight_price < best[key].flight_price)) best[key] = f;
   }
-  const from = await airportSpot(origin);
-  const data = Object.entries(best).sort((a, b) => a[1].flight_price - b[1].flight_price).map(([code, f]) => ({
-    code, city: f.name, price: f.flight_price, airline: f.airline || '',
+  const from = dest ? null : await airportSpot(origin);
+  const data = Object.entries(best).sort((a, b) => a[1].flight_price - b[1].flight_price).slice(0, dest ? 25 : Infinity).map(([, f]) => ({
+    code: f.destination_airport?.code || f.name, city: f.name, price: f.flight_price, airline: f.airline || '',
     depart: f.start_date, back: f.end_date, stops: f.number_of_stops,
     at: f.gps_coordinates ? [f.gps_coordinates.longitude, f.gps_coordinates.latitude] : null, from,
-    link: f.link || 'https://www.google.com/travel/flights?q=' + encodeURIComponent('Flights from ' + origin + ' to ' + code + ' on ' + f.start_date + (f.end_date ? ' returning ' + f.end_date : ' one way'))
+    link: f.link || 'https://www.google.com/travel/flights?q=' + encodeURIComponent('Flights from ' + origin + ' to ' + (f.destination_airport?.code || f.name) + ' on ' + f.start_date + (f.end_date ? ' returning ' + f.end_date : ' one way'))
   }));
   return { data, failed: failed.length, error: failed[0]?.error };
 }
@@ -233,6 +244,7 @@ refresh();
 $('form').addEventListener('submit', async e => {
   e.preventDefault();
   const out = $('out'), cur = $('cur').value;
+  const dest = $('dest').value.trim().toUpperCase();
   const p = plan(), button = e.target.querySelector('button');
   show(false); $('tabs').hidden = true; $('mapCard').hidden = true;
   if (p.error) { out.textContent = p.error; return; }
@@ -242,15 +254,15 @@ $('form').addEventListener('submit', async e => {
     API = $('relay').value.trim().replace(/\/+$/, '');
     try { localStorage.setItem('relay', API); } catch {}
     const origin = $('origin').value.trim().toUpperCase();
-    const { data, failed, error } = await search($('token').value, origin, cur, p,
+    const { data, failed, error } = await search($('token').value, origin, dest, cur, p,
       n => { out.textContent = 'Searching… ' + n + ' of ' + p.departs.length + ' dates done'; });
     if (!data.length) { out.textContent = 'No fares found.' + (error ? ' ' + error : ' Try another airport.'); return; }
     out.replaceChildren(...data.map(f => fareRow(f, cur)));
     if (failed) out.prepend(el('div', failed + ' date(s) did not load, so these results are incomplete: ' + error, 'mute'));
-    $('tabs').hidden = false;
+    $('tabs').hidden = !!dest;  // the map is only useful for many destinations
     found = { data, cur };
     drawn = false;
-    if ($('mapBtn').getAttribute('aria-pressed') === 'true') show(true);
+    if (!dest && $('mapBtn').getAttribute('aria-pressed') === 'true') show(true);
   } catch (err) { out.textContent = err.message; }
   finally { button.disabled = false; }
 });
