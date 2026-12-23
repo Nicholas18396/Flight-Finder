@@ -54,7 +54,8 @@ a{color:var(--accent)}button.btn{font:inherit;font-weight:600;border:0;cursor:po
     </div>
     <div class="mute" id="plan" style="margin-top:12px" aria-live="polite"></div>
     <button class="btn">Find cheapest flights</button> <button type="button" class="btn alt" id="dealsBtn">Find best deals</button>
-    <div class="mute" style="margin-top:8px">Best deals ranks fares by how far they are below Google’s typical price for the route. It uses 1 search, with your airport, dates and trip length, and shows only the destinations Google lists.</div>
+    <label style="margin:10px 0 0"><input type="checkbox" id="world" style="width:auto"> Worldwide deals (7 searches instead of 1)</label>
+    <div class="mute" style="margin-top:8px">Best deals ranks fares by how far they are below Google’s typical price for the route. It uses 1 search (7 with Worldwide), with your airport, dates and trip length, and shows only the destinations Google lists.</div>
   </form>
   <div class="tabs" id="tabs" hidden><button type="button" id="listBtn" aria-pressed="true">List</button><button type="button" id="mapBtn" aria-pressed="false">Map</button></div>
   <div class="card" id="out" hidden aria-live="polite"></div>
@@ -509,6 +510,40 @@ function dealDates(p) {
   return q;
 }
 
+// Google returns a short list per search, so Worldwide also asks about each region.
+const REGIONS = ['Europe', 'Asia', 'South America', 'Africa', 'Australia and the Pacific islands',
+  'the Caribbean, Mexico and Central America'];
+
+async function worldDeals(base, p) {
+  // A query cannot be combined with the trip length settings, so the length goes in words.
+  const { travel_duration, trip_length, ...rest } = base;
+  const length = p.oneWay || p.when === 'dates' ? ''
+    : p.when === 'range' ? $('minDays').value + ' to ' + $('maxDays').value + ' day trips'
+    : {1: 'weekend trips', 2: 'one week trips', 3: 'two week trips'}[p.duration];
+  // The first search has no query: it is the usual list.
+  const results = await Promise.allSettled([null, ...REGIONS].map(async region => {
+    if (!region) return relayGet('/deals', base);
+    const json = await relayGet('/deals', { ...rest, query: (length ? length + ' to ' : 'flights to ') + region });
+    if (json.search_parameters && !json.search_parameters.query)
+      throw new Error('Update your Worker so /deals passes query on to SerpApi.');
+    return json;
+  }));
+  const good = results.filter(r => r.status === 'fulfilled' && Array.isArray(r.value.deals));
+  if (!good.length) throw results[0].reason || new Error('No deals came back.');
+  const best = {};  // one entry per destination: the biggest discount, then the lowest price
+  for (const d of good.flatMap(r => r.value.deals)) {
+    // Queries ignore the length settings, so check flexible lengths here.
+    if (p.when === 'range' && !p.oneWay && d.return_date) {
+      const n = daysBetween(d.outbound_date, d.return_date);
+      if (n < Number($('minDays').value) || n > Number($('maxDays').value)) continue;
+    }
+    const key = d.arrival_airport_code, old = best[key];
+    const gain = old ? (d.discount_percentage || 0) - (old.discount_percentage || 0) : 0;
+    if (!old || gain > 0 || (gain === 0 && d.price < old.price)) best[key] = d;
+  }
+  return { deals: Object.values(best), failed: results.length - good.length };
+}
+
 function showDeals(all, cur) {
   const out = $('out'), label = el('label', 'Show'), pick = document.createElement('select'), list = el('div', '');
   pick.append(new Option('Best deals: biggest discount first', 'discount'), new Option('All deals, lowest price first', 'price'));
@@ -535,7 +570,8 @@ $('dealsBtn').addEventListener('click', async () => {
   try {
     API = $('relay').value.trim().replace(/\/+$/, '');
     try { localStorage.setItem('relay', API); } catch {}
-    const json = await relayGet('/deals', {passcode: $('token').value, departure_id: origin, currency: cur, type: p.oneWay ? 2 : 1, ...dealDates(p)});
+    const base = {passcode: $('token').value, departure_id: origin, currency: cur, type: p.oneWay ? 2 : 1, ...dealDates(p)};
+    const json = $('world').checked ? await worldDeals(base, p) : await relayGet('/deals', base);
     if (!Array.isArray(json.deals)) throw new Error('No deals came back. Check the /deals route in your Worker, or try other dates.');
     // The deals search has no destination setting, so the destination is filtered here.
     const codes = dest ? new Set([dest]) : country ? new Set(byCountry.get(country).map(a => a.code)) : null;
@@ -550,6 +586,7 @@ $('dealsBtn').addEventListener('click', async () => {
       at: await airportSpot(d.arrival_airport_code), from
     })));
     showDeals(data, cur);
+    if (json.failed) out.prepend(el('div', json.failed + ' of 7 searches returned nothing.', 'mute'));
     found = { data: [...data].sort((a, b) => a.price - b.price), cur };  // the map expects price order
     drawn = false;
     $('tabs').hidden = false;

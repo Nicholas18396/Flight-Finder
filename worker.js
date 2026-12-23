@@ -12,7 +12,7 @@ const SEARCHES = {
   '/explore': { engine: 'google_travel_explore', allowed: ALLOWED },
   // Deals: fares compared with the usual price for the route.
   '/deals': { engine: 'google_flights_deals', allowed: ['departure_id', 'currency', 'type',
-    'outbound_date', 'return_date', 'travel_duration', 'trip_length'] },
+    'outbound_date', 'return_date', 'travel_duration', 'trip_length', 'query'] },
   // Price level (low, typical or high) for one exact trip.
   '/price': { engine: 'google_flights', allowed: ['departure_id', 'arrival_id', 'currency', 'type',
     'outbound_date', 'return_date'] }
